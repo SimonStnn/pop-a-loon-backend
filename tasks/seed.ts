@@ -8,27 +8,7 @@ import mongoose from 'mongoose';
 import dotenv from 'dotenv';
 import Balloon from '../api/schemas/balloon';
 import User from '../api/schemas/user';
-
-const balloonConfigs = [
-  { name: 'default', value: 1, spawn_chance: 0.65 },
-  { name: 'confetti', value: 1, spawn_chance: 0.1 },
-  { name: 'gold', value: 1, spawn_chance: 0.05 },
-  { name: 'splitter', value: 1, spawn_chance: 0.1 },
-  {
-    name: 'christmas',
-    value: 1,
-    spawn_chance: 0.3,
-    season: {
-      start: { month: 12, day: 1 },
-      end: { month: 12, day: 31 },
-      timeZone: 'Europe/Brussels',
-    },
-  },
-  { name: 'fast', value: 1, spawn_chance: 0.1 },
-  { name: 'ghost', value: 1, spawn_chance: 0.1 },
-  { name: 'disco', value: 1, spawn_chance: 0.01 },
-  { name: 'bubble', value: 1, spawn_chance: 0.1 },
-];
+import { balloonConfigs } from './balloon-configs';
 
 (async () => {
   dotenv.config();
@@ -41,6 +21,7 @@ const balloonConfigs = [
         $set: {
           value: config.value,
           spawn_chance: config.spawn_chance,
+          description: config.description,
           ...(config.season ? { season: config.season } : {}),
         },
       },
