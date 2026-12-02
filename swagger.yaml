@@ -324,6 +324,28 @@ paths:
         500:
           $ref: '#/components/responses/InternalServerError'
 
+  /api/configuration/balloons:
+    get:
+      summary: Get balloon metadata
+      description: >-
+        Returns the reward value, seasonal availability and short description
+        for each balloon type. The backend is the source of truth for these
+        values; clients should use them when showing balloon details.
+      tags: [Config]
+      security:
+        - ApiKeyAuth: []
+      responses:
+        200:
+          description: The balloon metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BalloonMetadataResponse'
+        401:
+          $ref: '#/components/responses/Unauthorized'
+        500:
+          $ref: '#/components/responses/InternalServerError'
+
   /api/configuration:
     get:
       summary: Get the configuration
@@ -592,6 +614,74 @@ components:
       required:
         - 'spawnInterval'
         - 'badge'
+    BalloonSeason:
+      type: object
+      description: Inclusive month/day window in which the balloon is available
+      properties:
+        start:
+          type: object
+          properties:
+            month:
+              type: integer
+              minimum: 1
+              maximum: 12
+            day:
+              type: integer
+              minimum: 1
+              maximum: 31
+          required:
+            - month
+            - day
+        end:
+          type: object
+          properties:
+            month:
+              type: integer
+              minimum: 1
+              maximum: 12
+            day:
+              type: integer
+              minimum: 1
+              maximum: 31
+          required:
+            - month
+            - day
+        timeZone:
+          type: string
+          description: IANA time zone used to evaluate the date window
+          example: Europe/Brussels
+      required:
+        - start
+        - end
+    BalloonMetadata:
+      type: object
+      properties:
+        name:
+          type: string
+          description: Lowercase balloon name
+          example: gold
+        value:
+          type: integer
+          description: Points added to the user's count for one pop
+          minimum: 1
+          example: 1
+        season:
+          $ref: '#/components/schemas/BalloonSeason'
+        description:
+          type: string
+          description: Short summary of the balloon's unique characteristics
+      required:
+        - name
+        - value
+    BalloonMetadataResponse:
+      type: object
+      properties:
+        balloons:
+          type: array
+          items:
+            $ref: '#/components/schemas/BalloonMetadata'
+      required:
+        - balloons
     SpawnToken:
       type: object
       properties:

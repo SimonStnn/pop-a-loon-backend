@@ -14,6 +14,7 @@ export type Balloon = {
   value: number;
   spawn_chance: number;
   season?: Season;
+  description?: string;
 };
 
 export const schema = new mongoose.Schema<Balloon>({
@@ -24,6 +25,11 @@ export const schema = new mongoose.Schema<Balloon>({
   value: {
     type: Number,
     required: true,
+  },
+  description: {
+    type: String,
+    required: false,
+    trim: true,
   },
   spawn_chance: {
     type: Number,
