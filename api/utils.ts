@@ -60,10 +60,14 @@ export const validateEnv = () => {
   }
 };
 
+const safariExtensionOrigin =
+  /^safari-web-extension:\/\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 export const testOrigin = (origin: string) => {
   return (
     origin === 'chrome-extension://pahcoancbdjmffpmfbnjablnabomdocp' ||
-    origin.startsWith('moz-extension://')
+    origin.startsWith('moz-extension://') ||
+    safariExtensionOrigin.test(origin)
   );
 };
 
