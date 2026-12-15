@@ -60,10 +60,12 @@ export const validateEnv = () => {
   }
 };
 
+const dynamicExtensionSchemes = ['moz-extension://', 'safari-web-extension://'];
+
 export const testOrigin = (origin: string) => {
   return (
     origin === 'chrome-extension://pahcoancbdjmffpmfbnjablnabomdocp' ||
-    origin.startsWith('moz-extension://')
+    dynamicExtensionSchemes.some((scheme) => origin.startsWith(scheme))
   );
 };
 
