@@ -1,7 +1,27 @@
-version: '3'
 services:
   app:
-    build: .
+    image: ghcr.io/simonstnn/pop-a-loon-backend:latest
     restart: unless-stopped
     ports:
       - '127.0.0.1:3000:3000'
+    volumes:
+      # The published image contains no secrets, so the .env file is mounted at runtime
+      - type: bind
+        source: ./.env
+        target: /app/.env
+        read_only: true
+        bind:
+          create_host_path: false
+    labels:
+      com.centurylinklabs.watchtower.enable: 'true'
+
+  # Pulls new releases of the app image and recreates the app container
+  updater:
+    image: nickfedor/watchtower:1.25.0
+    restart: unless-stopped
+    environment:
+      WATCHTOWER_LABEL_ENABLE: 'true' # Only update containers with the label above
+      WATCHTOWER_CLEANUP: 'true' # Remove old images after updating
+      WATCHTOWER_POLL_INTERVAL: '300' # Seconds
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
