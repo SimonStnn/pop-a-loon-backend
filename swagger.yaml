@@ -180,7 +180,7 @@ paths:
           required: false
           schema:
             type: string
-            description: The username of the user
+            description: The username of the user. Pass an empty value (`?username=`) to remove it.
         - in: query
           name: email
           required: false
