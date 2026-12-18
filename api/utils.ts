@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'crypto';
+import { createHash, randomBytes, randomInt } from 'crypto';
 import { Request, Response } from 'express';
 import NodeCache from 'node-cache';
 import jwt from 'jsonwebtoken';
@@ -24,6 +24,7 @@ import {
   SpawnTokenPayload,
 } from './const';
 import SpawnToken, { SpawnTokenDocument } from './schemas/spawn-token';
+import Party, { PartyDocument } from './schemas/party';
 
 type LeaderboardUser = MongooseDocumentType<{
   count: number;
@@ -815,4 +816,174 @@ export const isInSeason = (
   return start <= end
     ? current >= start && current <= end
     : current >= start || current <= end;
+};
+
+// ─── Party Utilities ──────────────────────────────────────────────────────
+
+// Configuration for every party; not stored per party.
+export const PARTY_MAX_MEMBERS = 6;
+// How long a player waits after leaving (or being removed) before they can
+// join or create another party.
+export const PARTY_REJOIN_WAIT_MS = 24 * 60 * 60 * 1000;
+// Seasons run from Monday 00:00 to the next Monday 00:00 in this time zone.
+// Still to decide between 'UTC' and 'Europe/Brussels'; any IANA name works.
+export const PARTY_SEASON_TIME_ZONE = 'UTC';
+
+const partyCodeAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+
+export const generatePartyCode = (): string => {
+  let code = 'LOON-';
+  for (let i = 0; i < 4; i++) {
+    code += partyCodeAlphabet[randomInt(partyCodeAlphabet.length)];
+  }
+  return code;
+};
+
+export const isDuplicateKeyError = (e: unknown): boolean =>
+  typeof e === 'object' &&
+  e !== null &&
+  (e as { code?: unknown }).code === 11000;
+
+// Milliseconds between the instant and the same wall-clock time in UTC.
+const timeZoneOffset = (instant: number, timeZone: string): number => {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: 'numeric',
+      second: 'numeric',
+    })
+      .formatToParts(new Date(instant))
+      .map((part) => [part.type, Number(part.value)]),
+  );
+  const wallClock = Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour,
+    parts.minute,
+    parts.second,
+  );
+  return wallClock - Math.floor(instant / 1000) * 1000;
+};
+
+// The instant at which the wall clock in the time zone shows `wallClock`
+// (a time expressed as if it were UTC).
+const zonedTimeToInstant = (wallClock: number, timeZone: string): number => {
+  const guess = wallClock - timeZoneOffset(wallClock, timeZone);
+  return wallClock - timeZoneOffset(guess, timeZone);
+};
+
+export const getPartySeason = (
+  now: Date = new Date(),
+): { start: Date; end: Date } => {
+  const timeZone = PARTY_SEASON_TIME_ZONE;
+  const wallNow = new Date(
+    now.getTime() + timeZoneOffset(now.getTime(), timeZone),
+  );
+  const daysSinceMonday = (wallNow.getUTCDay() + 6) % 7;
+  const monday = Date.UTC(
+    wallNow.getUTCFullYear(),
+    wallNow.getUTCMonth(),
+    wallNow.getUTCDate() - daysSinceMonday,
+  );
+  return {
+    start: new Date(zonedTimeToInstant(monday, timeZone)),
+    end: new Date(zonedTimeToInstant(monday + 7 * 86400000, timeZone)),
+  };
+};
+
+export const formatParty = async (
+  party: PartyDocument,
+): Promise<ResponseSchema['party']> => {
+  const season = getPartySeason();
+  const seasonStartId = new mongoose.Types.ObjectId(
+    Math.floor(season.start.getTime() / 1000).toString(16) + '0000000000000000',
+  );
+
+  const [members, counts] = await Promise.all([
+    User.find({ partyId: party._id })
+      .sort({ partyJoinedAt: 1 })
+      .select('username'),
+    // Pops count with their balloon's value, like the user's own count.
+    CountHistory.aggregate<{ _id: mongoose.Types.ObjectId; count: number }>([
+      { $match: { partyId: party._id, _id: { $gte: seasonStartId } } },
+      {
+        $group: {
+          _id: { user: '$user', type: '$type' },
+          pops: { $sum: 1 },
+        },
+      },
+      {
+        $lookup: {
+          from: balloonCollection,
+          localField: '_id.type',
+          foreignField: '_id',
+          as: 'balloon',
+        },
+      },
+      { $unwind: '$balloon' },
+      {
+        $group: {
+          _id: '$_id.user',
+          count: { $sum: { $multiply: ['$pops', '$balloon.value'] } },
+        },
+      },
+    ]).exec(),
+  ]);
+
+  const countByUser = new Map(
+    counts.map((entry) => [entry._id.toString(), entry.count]),
+  );
+
+  return {
+    name: party.name,
+    inviteCode: party.code,
+    hostId: party.hostId.toString(),
+    maxMembers: PARTY_MAX_MEMBERS,
+    seasonEndsAt: season.end.toISOString(),
+    seasonCount: counts.reduce((sum, entry) => sum + entry.count, 0),
+    members: members.map((member) => ({
+      id: member.id,
+      username: member.username ?? '',
+      seasonCount: countByUser.get(member.id) ?? 0,
+    })),
+  };
+};
+
+/**
+ * Takes the user out of the party: the member who joined first becomes host
+ * if the host left, and the party is deleted when nobody is left. Pops keep
+ * their partyId. Also call this after the user is deleted.
+ */
+export const leaveParty = async (
+  userId: string,
+  partyId: mongoose.Types.ObjectId,
+): Promise<void> => {
+  await User.updateOne(
+    { _id: userId, partyId },
+    {
+      $unset: { partyId: 1, partyJoinedAt: 1 },
+      $set: { partyLeftAt: new Date() },
+    },
+  );
+
+  const party = await Party.findById(partyId);
+  if (!party) return;
+
+  const firstMember = await User.findOne({ partyId }).sort({
+    partyJoinedAt: 1,
+  });
+  if (!firstMember) {
+    await Party.deleteOne({ _id: partyId });
+    return;
+  }
+  if (party.hostId.equals(userId)) {
+    party.hostId = firstMember._id;
+    await party.save();
+  }
 };
