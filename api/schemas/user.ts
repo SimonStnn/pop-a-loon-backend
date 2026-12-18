@@ -8,6 +8,11 @@ export type User = {
   email?: string;
   recoveryHash?: string;
   recoveryCreatedAt?: Date;
+  partyId?: mongoose.Types.ObjectId;
+  // Picks the next host: the member who joined first.
+  partyJoinedAt?: Date;
+  // Starts the wait before joining or creating another party.
+  partyLeftAt?: Date;
   updatedAt: Date;
 };
 
@@ -24,6 +29,16 @@ export const schema = new mongoose.Schema({
     sparse: true,
   },
   recoveryCreatedAt: {
+    type: Date,
+  },
+  partyId: {
+    type: mongoose.Schema.Types.ObjectId,
+    index: true,
+  },
+  partyJoinedAt: {
+    type: Date,
+  },
+  partyLeftAt: {
     type: Date,
   },
   updatedAt: {

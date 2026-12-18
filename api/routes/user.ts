@@ -20,6 +20,7 @@ import {
   getUserAndCount,
   getUserCount,
   hashRecoveryCode,
+  leaveParty,
   validation,
 } from '../utils';
 
@@ -126,9 +127,12 @@ router.post(
     try {
       const { balloon } = await consumeSpawnToken(spawnToken, id);
       const balloonDoc = await fetchBalloonType(balloon);
+      const user = await User.findById(id).select('partyId');
       const countHistory = new CountHistory({
         user: id,
         type: balloonDoc._id,
+        // The pop stays with the party it was made in.
+        partyId: user?.partyId,
       });
       await countHistory.save();
     } catch (e) {
@@ -201,6 +205,9 @@ router.delete('/', async (req: Request, res: Response) => {
     res.status(404).json({ error: 'User not found' });
     return;
   }
+
+  // Hands the party to the next host or deletes it; pops keep their partyId.
+  if (user.partyId) await leaveParty(id, user.partyId);
 
   res.json(
     formatUser(
