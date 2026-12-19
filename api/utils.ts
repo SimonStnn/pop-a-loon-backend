@@ -70,11 +70,13 @@ export const testOrigin = (origin: string) => {
 };
 
 export const validation = {
-  username: (chain: ValidationChain) =>
+  username: (chain: ValidationChain, { allowEmpty = false } = {}) =>
     chain
       .optional()
       .isString()
       .trim()
+      // An empty username means "remove it", where that is allowed.
+      .if((value: string) => !allowEmpty || value !== '')
       .isLength({ min: 4, max: 20 })
       .matches(/^[a-zA-Z0-9_]+$/),
   objectId: (id: string) => mongoose.Types.ObjectId.isValid(id),

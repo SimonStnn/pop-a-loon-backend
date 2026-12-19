@@ -147,11 +147,12 @@ router.post(
 
 router.put(
   '/',
-  validation.username(query('username')).optional(),
+  // An empty username removes it, which also takes the user off the leaderboard.
+  validation.username(query('username'), { allowEmpty: true }),
   query('email').optional().isEmail().normalizeEmail(),
   body().custom((value, { req }) => {
     const { username, email } = req.query ?? {};
-    if (!username && !email) {
+    if (username === undefined && !email) {
       throw new Error('At least one of username or email must be provided');
     }
     return true;
@@ -165,12 +166,15 @@ router.put(
     const id = req.jwt!.id;
     const { username, email } = matchedData(req);
 
+    // Mongoose drops undefined fields from an update, so removing the
+    // username needs an explicit $unset.
+    const update =
+      username === ''
+        ? { email, $unset: { username: 1 } }
+        : { username, email };
+
     // Update the user and count document
-    const user = await User.findByIdAndUpdate(
-      id,
-      { username, email },
-      { new: true },
-    );
+    const user = await User.findByIdAndUpdate(id, update, { new: true });
 
     if (!user) {
       res.status(404).json({ error: 'User not found' });
