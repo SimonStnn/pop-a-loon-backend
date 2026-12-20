@@ -23,6 +23,8 @@ export type ResponseSchema = {
     email?: string;
     hasRecoveryCode?: boolean;
     count: number;
+    currentStreak: number;
+    longestStreak: number;
     updatedAt: Date;
     createdAt: Date;
   };

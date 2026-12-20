@@ -253,6 +253,12 @@ paths:
                   count:
                     type: integer
                     description: The user's count
+                  currentStreak:
+                    type: integer
+                    description: The user's current active daily streak (UTC days)
+                  longestStreak:
+                    type: integer
+                    description: The user's all-time longest daily streak (UTC days)
         400:
           $ref: '#/components/responses/BadRequest'
         401:
@@ -380,6 +386,18 @@ paths:
             type: string
             format: iso-date
             description: The end date of the leaderboard
+        - in: query
+          name: sort
+          required: false
+          schema:
+            type: string
+            enum:
+              - pops
+              - streak
+            default: pops
+            description: >-
+              Ranking mode. Use `streak` to list only users with an active
+              daily streak, ordered by currentStreak, longestStreak, then pops.
       responses:
         200:
           description: The leaderboard
@@ -630,6 +648,12 @@ components:
         count:
           type: integer
           description: The user's count
+        currentStreak:
+          type: integer
+          description: The user's current active daily streak (UTC days)
+        longestStreak:
+          type: integer
+          description: The user's all-time longest daily streak (UTC days)
         updatedAt:
           type: string
           format: date-time

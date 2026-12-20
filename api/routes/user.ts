@@ -11,6 +11,7 @@ import User from '../schemas/user';
 import Count from '../schemas/count';
 import CountHistory from '../schemas/counthistory';
 import { ResponseSchema } from '../const';
+import { ensureUserStreak, recordUserPopStreak } from '../streaks';
 import {
   consumeSpawnToken,
   fetchBalloonType,
@@ -61,7 +62,11 @@ router.post(
     }
     const { username, email } = matchedData(req);
 
-    const user = new User({ username, email });
+    const user = new User({
+      username,
+      email,
+      streak: { current: 0, longest: 0 },
+    });
 
     // Save the user and create a count document
     await user.save();
@@ -138,9 +143,15 @@ router.post(
       return;
     }
 
+    const [userCount, streak] = await Promise.all([
+      getUserCount(id),
+      recordUserPopStreak(id),
+    ]);
+
     res.json({
       id: id,
-      count: (await getUserCount(id)).count,
+      count: userCount.count,
+      ...streak,
     });
   },
 );
@@ -183,6 +194,7 @@ router.put(
 
     // Save the user document
     await user.save();
+    await ensureUserStreak(user);
 
     // Send the updated user and count documents
     res.json(

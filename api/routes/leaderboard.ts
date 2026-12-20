@@ -1,7 +1,13 @@
 import express, { Request, Response } from 'express';
 
 import User from '../schemas/user';
-import { fetchLeaderboard, formatUser, getUserCount } from '../utils';
+import { ensureUserStreak } from '../streaks';
+import {
+  fetchLeaderboard,
+  fetchStreakLeaderboard,
+  formatUser,
+  getUserCount,
+} from '../utils';
 import { matchedData, query, validationResult } from 'express-validator';
 
 const router = express.Router();
@@ -23,6 +29,7 @@ router.get(
     })
     .optional(),
   query('end-date').optional().isISO8601(),
+  query('sort').optional().isIn(['pops', 'streak']),
   async (req: Request, res: Response) => {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
@@ -33,11 +40,13 @@ router.get(
       skip?: any;
       'start-date'?: string;
       'end-date'?: string;
+      sort?: 'pops' | 'streak';
     };
     const limit = Number(data.limit) || 10;
     const skip = Number(data.skip) || 0;
     const startDate = data['start-date'] ? new Date(data['start-date']) : null;
     const endDate = data['end-date'] ? new Date(data['end-date']) : null;
+    const sort = data.sort ?? 'pops';
     const userId = req.jwt!.id;
     const user = await User.findById(userId).exec();
 
@@ -45,10 +54,13 @@ router.get(
       return res.status(404).json({ error: 'User not found' });
     }
 
+    await ensureUserStreak(user);
+
     const [userCount, counts] = await Promise.all([
       getUserCount(userId),
-      // Get the top 10 users with the highest count
-      fetchLeaderboard(limit, skip, userId, startDate, endDate),
+      sort === 'streak'
+        ? fetchStreakLeaderboard(limit, skip, userId)
+        : fetchLeaderboard(limit, skip, userId, startDate, endDate),
     ]);
     return res.json({
       user: formatUser(user, userCount, req.jwt!),
