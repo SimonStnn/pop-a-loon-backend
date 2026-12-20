@@ -13,7 +13,15 @@ import Balloon, {
   name as balloonCollection,
   BalloonDocument,
 } from './schemas/balloon';
-import CountHistory from './schemas/counthistory';
+import CountHistory, {
+  name as countHistoryCollection,
+} from './schemas/counthistory';
+import {
+  backfillMissingStreaksForLeaderboard,
+  computeEffectiveStreak,
+  ensureUserStreak,
+  toUtcDayStart,
+} from './streaks';
 import {
   HistoryBucket,
   HistoryNode,
@@ -123,6 +131,7 @@ export const formatUser = (
   count: Record<'count', number>,
   jwt?: JWTSignature,
 ): ResponseSchema['user'] => {
+  const { currentStreak, longestStreak } = computeEffectiveStreak(user.streak);
   return {
     id: user.id || user._id.toString(),
     username: user.username,
@@ -133,6 +142,8 @@ export const formatUser = (
         ? Boolean(user.recoveryHash)
         : undefined,
     count: count.count,
+    currentStreak,
+    longestStreak,
     updatedAt: user.updatedAt,
     createdAt: user._id.getTimestamp(),
   };
@@ -150,6 +161,8 @@ export const getUserAndCount = async (
     res.status(404).json({ error: 'User not found' });
     throw new Error('User not found');
   }
+
+  await ensureUserStreak(user);
 
   return formatUser(user, count, req.jwt!);
 };
@@ -414,6 +427,145 @@ export const fetchLeaderboard = async (
 
   cache.set(cacheKey, counts, 60);
   return counts;
+};
+
+export const fetchStreakLeaderboard = async (
+  limit: number,
+  skip: number,
+  userId: string,
+  now: Date = new Date(),
+): Promise<{
+  leaderboard: LeaderboardUser[];
+  userRank: { rank: number }[];
+}> => {
+  const todayUtc = toUtcDayStart(now);
+  const yesterdayUtc = new Date(todayUtc.getTime() - 24 * 60 * 60 * 1000);
+  const cacheKey = `${CacheLocation.LEADERBOARD}-streak-${todayUtc.getTime()}-${limit}-${skip}-${userId}`;
+
+  const cachedLeaderboard:
+    | {
+        leaderboard: LeaderboardUser[];
+        userRank: { rank: number }[];
+      }
+    | undefined = cache.get(cacheKey);
+  if (cachedLeaderboard) {
+    return cachedLeaderboard;
+  }
+
+  await backfillMissingStreaksForLeaderboard(now);
+
+  const result: {
+    leaderboard: LeaderboardUser[];
+    userRank: { rank: number }[];
+  } = (
+    await User.aggregate([
+      {
+        $match: {
+          username: { $ne: null },
+          'streak.current': { $gt: 0 },
+          'streak.lastPopDate': { $gte: yesterdayUtc },
+        },
+      },
+      {
+        $lookup: {
+          from: countHistoryCollection,
+          let: { uid: '$_id' },
+          pipeline: [
+            { $match: { $expr: { $eq: ['$user', '$$uid'] } } },
+            { $group: { _id: '$type', popCount: { $sum: 1 } } },
+            {
+              $lookup: {
+                from: balloonCollection,
+                localField: '_id',
+                foreignField: '_id',
+                as: 'balloonDetails',
+              },
+            },
+            { $unwind: '$balloonDetails' },
+            {
+              $group: {
+                _id: null,
+                total: {
+                  $sum: { $multiply: ['$popCount', '$balloonDetails.value'] },
+                },
+              },
+            },
+          ],
+          as: 'historyCount',
+        },
+      },
+      {
+        $lookup: {
+          from: countCollection,
+          localField: '_id',
+          foreignField: '_id',
+          as: 'userCount',
+        },
+      },
+      {
+        $addFields: {
+          count: {
+            $add: [
+              { $ifNull: [{ $arrayElemAt: ['$historyCount.total', 0] }, 0] },
+              { $ifNull: [{ $arrayElemAt: ['$userCount.count', 0] }, 0] },
+            ],
+          },
+        },
+      },
+      {
+        $project: {
+          historyCount: 0,
+          userCount: 0,
+        },
+      },
+      {
+        $sort: {
+          'streak.current': -1,
+          'streak.longest': -1,
+          count: -1,
+          _id: 1,
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          users: {
+            $push: {
+              user: '$$ROOT',
+              count: '$count',
+            },
+          },
+        },
+      },
+      {
+        $unwind: {
+          path: '$users',
+          includeArrayIndex: 'rank',
+        },
+      },
+      {
+        $replaceRoot: {
+          newRoot: {
+            user: '$users.user',
+            count: '$users.count',
+            rank: { $add: ['$rank', 1] },
+          },
+        },
+      },
+      {
+        $facet: {
+          leaderboard: [{ $skip: skip }, { $limit: limit }],
+          userRank: [
+            { $match: { 'user._id': new mongoose.Types.ObjectId(userId) } },
+            { $project: { rank: 1 } },
+          ],
+        },
+      },
+    ])
+  )[0] ?? { leaderboard: [], userRank: [] };
+
+  cache.set(cacheKey, result, 60);
+  return result;
 };
 
 export const fetchTotalPopped = async (): Promise<number> => {
