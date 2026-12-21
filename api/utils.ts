@@ -657,12 +657,45 @@ export const getSpawnInterval = (): { min: number; max: number } =>
 const randomBetween = (min: number, max: number) =>
   Math.floor(Math.random() * (max - min + 1)) + min;
 
+// A new user's first balloon spawns right away and stays poppable this long, so
+// the extension's welcome page can show it. Kept short because older clients
+// only retry a failed spawn (e.g. on a store page) once the token expires.
+const ONBOARDING_TOKEN_TTL_MS = 5 * 60 * 1000;
+// The second balloon comes sooner than usual, so a new user sees the game
+// continue while browsing. Not before 30 s: Chrome alarms cannot fire sooner,
+// so an earlier spawnAt would fire late and cut into the 30 s pop window.
+const SECOND_BALLOON_INTERVAL = { min: 30 * 1000, max: 90 * 1000 };
+
+/**
+ * How many pops the user has, capped at 2: enough to pick the onboarding
+ * schedule. Pops from before per-pop history count too.
+ */
+const getOnboardingPops = async (userId: string): Promise<number> => {
+  const pops = await CountHistory.find({
+    user: new mongoose.Types.ObjectId(userId),
+  })
+    .select('_id')
+    .limit(2)
+    .lean();
+  if (pops.length >= 2) return 2;
+
+  const hasLegacyPops = await Count.exists({
+    _id: new mongoose.Types.ObjectId(userId),
+    count: { $gt: 0 },
+  });
+  return hasLegacyPops ? 2 : pops.length;
+};
+
 /**
  * Returns the user's active spawn schedule, creating one if none exists or the
  * previous one expired.
  *
  * Idempotent: while a schedule is active, repeated calls return the same
  * token and spawn time, so a client cannot obtain extra balloons by polling.
+ *
+ * New users get an onboarding schedule: the first balloon spawns right away
+ * with a longer pop window, and the second comes sooner than usual. Each rule
+ * applies once per account, because the pop count only goes up.
  */
 export const getOrCreateSpawnSchedule = async (
   userId: string,
@@ -681,14 +714,26 @@ export const getOrCreateSpawnSchedule = async (
   if (schedule) return schedule;
 
   const balloon = await selectBalloonType();
-  const { min, max } = getSpawnInterval();
-  // The user's spawnRate slider can only slow things down; the route clamps it
-  // to [0.1, 1] so it can never be used to obtain balloons faster than the
-  // server's configured interval.
+  const pops = await getOnboardingPops(userId);
+  const interval = getSpawnInterval();
+  // The second balloon may come sooner, never later than the normal interval.
+  const { min, max } =
+    pops === 1
+      ? {
+          min: Math.min(SECOND_BALLOON_INTERVAL.min, interval.max),
+          max: Math.min(SECOND_BALLOON_INTERVAL.max, interval.max),
+        }
+      : interval;
+  // The first balloon spawns right away. Otherwise the user's spawnRate slider
+  // can only slow things down; the route clamps it to [0.1, 1] so it can never
+  // be used to obtain balloons faster than the server's configured interval.
   const spawnAt =
-    now +
-    randomBetween(Math.round(min / spawnRate), Math.round(max / spawnRate));
-  const expiresAt = spawnAt + SPAWN_TOKEN_TTL_MS;
+    pops === 0
+      ? now
+      : now +
+        randomBetween(Math.round(min / spawnRate), Math.round(max / spawnRate));
+  const expiresAt =
+    spawnAt + (pops === 0 ? ONBOARDING_TOKEN_TTL_MS : SPAWN_TOKEN_TTL_MS);
   const nonce = crypto.randomUUID();
 
   const payload: SpawnTokenPayload = {

@@ -29,6 +29,8 @@ schema.index(
   { partyId: 1, _id: 1 },
   { partialFilterExpression: { partyId: { $exists: true } } },
 );
+// Serves the per-user count on every pop and the onboarding schedule.
+schema.index({ user: 1, type: 1 });
 export type CountHistoryDocument = MongooseDocumentType<CountHistory>;
 
 const model = mongoose.model<CountHistory>(name, schema);
