@@ -662,8 +662,9 @@ const randomBetween = (min: number, max: number) =>
 // only retry a failed spawn (e.g. on a store page) once the token expires.
 const ONBOARDING_TOKEN_TTL_MS = 5 * 60 * 1000;
 // The second balloon comes sooner than usual, so a new user sees the game
-// continue while browsing.
-const SECOND_BALLOON_INTERVAL = { min: 20 * 1000, max: 90 * 1000 };
+// continue while browsing. Not before 30 s: Chrome alarms cannot fire sooner,
+// so an earlier spawnAt would fire late and cut into the 30 s pop window.
+const SECOND_BALLOON_INTERVAL = { min: 30 * 1000, max: 90 * 1000 };
 
 /**
  * How many pops the user has, capped at 2: enough to pick the onboarding
