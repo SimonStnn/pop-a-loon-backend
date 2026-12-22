@@ -855,7 +855,7 @@ components:
           example:
             error: 'Unauthorized'
     Forbidden: # 403
-      description: 'The token is invalid, expired or not a login token'
+      description: 'The token is invalid or not a login token (login tokens do not expire)'
       content:
         application/json:
           schema:

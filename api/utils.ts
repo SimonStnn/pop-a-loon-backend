@@ -54,7 +54,7 @@ const remember = <T>(
 // ─── General ──────────────────────────────────────────────────────────────
 
 export const validateEnv = () => {
-  for (const name of ['DATABASE_URL', 'JWT_SECRET', 'JWT_EXPIRATION']) {
+  for (const name of ['DATABASE_URL', 'JWT_SECRET']) {
     if (!process.env[name]) {
       console.error(`${name} is not set`);
       process.exit(1);
@@ -167,10 +167,11 @@ const popValueStages = (key: string): PipelineStage[] => [
 // ─── Users ────────────────────────────────────────────────────────────────
 
 export const generateToken = (id: string): string => {
+  // There is no refresh flow, so an expiring auth token would force users
+  // through account recovery. Tokens stay valid until JWT_SECRET is rotated.
   return jwt.sign({ id } as JWTSignature, process.env.JWT_SECRET!, {
     algorithm: 'HS256',
-    expiresIn: process.env.JWT_EXPIRATION || '30d',
-  } as jwt.SignOptions);
+  });
 };
 
 // Crockford base32 avoids ambiguous characters, so a code printed in the

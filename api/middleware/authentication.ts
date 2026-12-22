@@ -27,8 +27,12 @@ export default async (req: Request, res: Response, next: NextFunction) => {
 
   let payload: string | jwt.JwtPayload;
   try {
+    // Expiry is ignored: tokens issued before expiry was dropped still carry
+    // an exp claim, and users without a recovery code would otherwise lose
+    // their account when it passes.
     payload = jwt.verify(token, process.env.JWT_SECRET!, {
       algorithms: ['HS256'],
+      ignoreExpiration: true,
     });
   } catch {
     res.status(403).json({ error: 'Failed to authenticate token' });
@@ -42,7 +46,7 @@ export default async (req: Request, res: Response, next: NextFunction) => {
     return;
   }
 
-  // A deleted account's token stays valid until it expires.
+  // Login tokens don't expire, so a deleted account's token still verifies.
   if (!(await User.exists({ _id: id }))) {
     res.status(404).json({ error: 'User not found' });
     return;
