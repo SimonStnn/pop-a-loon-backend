@@ -37,7 +37,9 @@ router.post(
   async (req: Request, res: Response) => {
     const result = validationResult(req);
     if (!result.isEmpty()) {
-      res.status(400).json({ error: result.array() });
+      const errors = result.array();
+      // `message` is what the extension shows to the player.
+      res.status(400).json({ message: errors[0].msg, error: errors });
       return;
     }
     const { username, email } = matchedData(req);
@@ -119,14 +121,15 @@ router.put(
   async (req: Request, res: Response) => {
     const result = validationResult(req);
     if (!result.isEmpty()) {
-      res.status(400).json({ error: result.array() });
+      const errors = result.array();
+      // `message` is what the extension shows to the player.
+      res.status(400).json({ message: errors[0].msg, error: errors });
       return;
     }
     const { username, email } = matchedData(req);
     if (username === undefined && !email) {
-      res.status(400).json({
-        error: 'At least one of username or email must be provided',
-      });
+      const message = 'At least one of username or email must be provided';
+      res.status(400).json({ message, error: message });
       return;
     }
 
@@ -136,9 +139,8 @@ router.put(
       (await User.exists({ _id: id, partyId: { $ne: null } }))
     ) {
       // Party members are shown by their username.
-      res.status(400).json({
-        error: 'Leave your party before removing your username',
-      });
+      const message = 'Leave your party before removing your username';
+      res.status(400).json({ message, error: message });
       return;
     }
 

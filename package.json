@@ -37,6 +37,7 @@
     "express-validator": "^7.1.0",
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^8.2.1",
+    "obscenity": "^0.4.6",
     "swagger-ui-express": "^5.0.0",
     "yaml": "^2.9.1"
   },

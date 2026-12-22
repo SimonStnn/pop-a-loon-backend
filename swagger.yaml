@@ -1071,6 +1071,9 @@ components:
     ValidationError:
       type: object
       properties:
+        message:
+          type: string
+          description: The first error, to show to the player (POST /api/user/new and PUT /api/user)
         error:
           oneOf:
             - type: string

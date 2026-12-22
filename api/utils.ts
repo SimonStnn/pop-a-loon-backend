@@ -23,6 +23,7 @@ import {
 import SpawnToken, { SpawnTokenDocument } from './schemas/spawn-token';
 import Party, { PartyDocument } from './schemas/party';
 import { HttpError } from './middleware/error_handler';
+import { containsBadWords } from './profanity';
 
 // ─── Cache ────────────────────────────────────────────────────────────────
 
@@ -77,6 +78,9 @@ export const testOrigin = (origin: string) => {
 // Pop history starts here; earlier pops only exist as a total per user.
 const HISTORY_START = new Date(Date.UTC(2024, 6, 1));
 
+export const nameNotAllowedMessage =
+  'This name is not allowed. Please choose another one.';
+
 export const validation = {
   username: (chain: ValidationChain, { allowEmpty = false } = {}) =>
     chain
@@ -86,7 +90,10 @@ export const validation = {
       // An empty username means "remove it", where that is allowed.
       .if((value: string) => !allowEmpty || value !== '')
       .isLength({ min: 4, max: 20 })
-      .matches(/^[a-zA-Z0-9_]+$/),
+      .matches(/^[a-zA-Z0-9_]+$/)
+      .bail()
+      .custom((value: string) => !containsBadWords(value))
+      .withMessage(nameNotAllowedMessage),
   objectId: (id: string) => mongoose.Types.ObjectId.isValid(id),
   /** An optional start date, after the start of the pop history. */
   startDate: (chain: ValidationChain) =>

@@ -9,9 +9,11 @@ import {
   generatePartyCode,
   isDuplicateKeyError,
   leaveParty,
+  nameNotAllowedMessage,
   validation,
 } from '../utils';
 import { limitRequests } from '../rate-limit';
+import { containsBadWords } from '../profanity';
 
 // Party errors carry a `message` the popup shows as is. They never use 401 or
 // 403, which the extension reads as an expired session.
@@ -26,12 +28,21 @@ const partyLimiter = () =>
     body: { message: 'Too many attempts. Try again later.' },
   });
 
+const invalidNameMessage = 'A party name is 1 to 24 characters';
+
 const nameValidation = body('name')
   .isString()
+  .withMessage(invalidNameMessage)
   .trim()
-  .isLength({ min: 1, max: 24 });
+  .isLength({ min: 1, max: 24 })
+  .withMessage(invalidNameMessage)
+  .bail()
+  .custom((value: string) => !containsBadWords(value))
+  .withMessage(nameNotAllowedMessage);
 
-const invalidNameMessage = 'A party name is 1 to 24 characters';
+/** The message of the first failed check on the party name, if any. */
+const nameError = (req: Request): string | undefined =>
+  validationResult(req).array()[0]?.msg;
 
 const findUser = async (req: Request, res: Response) => {
   const user = await User.findById(req.jwt!.id);
@@ -117,8 +128,9 @@ router.get('/', async (req: Request, res: Response) => {
 router.post('/', nameValidation, async (req: Request, res: Response) => {
   const user = await findUser(req, res);
   if (!user || !(await canJoinParty(user, res))) return;
-  if (!validationResult(req).isEmpty()) {
-    sendError(res, 400, invalidNameMessage);
+  const invalidName = nameError(req);
+  if (invalidName) {
+    sendError(res, 400, invalidName);
     return;
   }
   const { name } = matchedData(req) as { name: string };
@@ -151,8 +163,9 @@ router.put(
       sendError(res, 409, 'Only the host can rename the party');
       return;
     }
-    if (!validationResult(req).isEmpty()) {
-      sendError(res, 400, invalidNameMessage);
+    const invalidName = nameError(req);
+    if (invalidName) {
+      sendError(res, 400, invalidName);
       return;
     }
 
