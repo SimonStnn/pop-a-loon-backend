@@ -1,7 +1,19 @@
 openapi: '3.1.0'
 info:
-  title: User API
-  version: 0.0.0 # Gets replaced by the version in package.json in swagger.ts
+  title: Pop-a-loon API
+  version: 0.0.0 # Gets replaced by the version in package.json in api/swagger.ts
+  description: >
+    Errors are JSON. Most use `{ error: string }`; validation errors on some
+    routes use `{ error: [validator errors] }` and party routes use
+    `{ message: string }`. A malformed JSON body gives 400, a body over 100 kB
+    gives 413. Unknown /api routes give 404 `{ error: 'Not found' }` (after
+    authentication, so without a token they give 401).
+
+servers:
+  - url: http://localhost:3000
+    description: Development server
+  - url: https://pop-a-loon.stijnen.be
+    description: Production server
 
 security:
   - ApiKeyAuth: []
@@ -25,7 +37,7 @@ paths:
           name: username
           schema:
             type: string
-            description: The username of the user
+            description: The username of the user (4-20 letters, digits or underscores)
         - in: query
           name: email
           schema:
@@ -50,16 +62,17 @@ paths:
                 The id of the user. This id should be used when making requests to the user's endpoints. It identifies the user.
               operationRef: '#/paths/~1api~1user~1{id}/get'
               parameters:
-                id: $request.path.id
+                id: $response.body#/id
             Token:
               description: >
                 The token of the user. This token should be stored and included in the `authorization` header for future requests.
               parameters:
-                authorization: $request.header.authorization
+                authorization: $response.body#/token
 
         400:
-          $ref: '#/components/responses/BadRequest'
+          $ref: '#/components/responses/ValidationError'
         429:
+          description: Too many requests (1 per minute per IP)
           $ref: '#/components/responses/TooManyRequests'
         500:
           $ref: '#/components/responses/InternalServerError'
@@ -86,8 +99,13 @@ paths:
                   - code
         401:
           $ref: '#/components/responses/Unauthorized'
+        403:
+          $ref: '#/components/responses/Forbidden'
         404:
           $ref: '#/components/responses/NotFound'
+        429:
+          description: Too many requests (5 per 15 minutes per user)
+          $ref: '#/components/responses/TooManyRequests'
         500:
           $ref: '#/components/responses/InternalServerError'
 
@@ -122,10 +140,23 @@ paths:
                         description: A newly signed token for the recovered user
                   - $ref: '#/components/schemas/User'
         400:
-          $ref: '#/components/responses/BadRequest'
+          description: The code is not in the recovery code format
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: 'Invalid recovery code'
         401:
-          $ref: '#/components/responses/Unauthorized'
+          description: No account has this recovery code
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: 'Invalid recovery code'
         429:
+          description: Too many requests (10 per 15 minutes per IP)
           $ref: '#/components/responses/TooManyRequests'
         500:
           $ref: '#/components/responses/InternalServerError'
@@ -140,13 +171,23 @@ paths:
         - $ref: '#/components/parameters/id'
       responses:
         200:
-          description: The created user
+          description: The user; email and hasRecoveryCode only for your own id
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/User'
+        400:
+          description: The id is not a valid user id
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: 'Invalid user ID'
         401:
           $ref: '#/components/responses/Unauthorized'
+        403:
+          $ref: '#/components/responses/Forbidden'
         404:
           $ref: '#/components/responses/NotFound'
         500:
@@ -160,19 +201,22 @@ paths:
         - ApiKeyAuth: []
       responses:
         200:
-          description: The created user
+          description: The user making the request
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/User'
         401:
           $ref: '#/components/responses/Unauthorized'
+        403:
+          $ref: '#/components/responses/Forbidden'
         404:
           $ref: '#/components/responses/NotFound'
         500:
           $ref: '#/components/responses/InternalServerError'
     put:
       summary: Update user
+      description: At least one of username or email must be given.
       tags: [User]
       security:
         - ApiKeyAuth: []
@@ -182,7 +226,10 @@ paths:
           required: false
           schema:
             type: string
-            description: The username of the user. Pass an empty value (`?username=`) to remove it.
+            description: >
+              The username of the user (4-20 letters, digits or underscores).
+              Pass an empty value (`?username=`) to remove it; not allowed
+              while in a party.
         - in: query
           name: email
           required: false
@@ -191,13 +238,30 @@ paths:
             description: The email of the user
       responses:
         200:
-          description: The created user
+          description: The updated user
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/User'
+        400:
+          description: >
+            Invalid username or email, neither given, or removing the username
+            while in a party
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+              examples:
+                missing:
+                  value:
+                    error: 'At least one of username or email must be provided'
+                inParty:
+                  value:
+                    error: 'Leave your party before removing your username'
         401:
           $ref: '#/components/responses/Unauthorized'
+        403:
+          $ref: '#/components/responses/Forbidden'
         404:
           $ref: '#/components/responses/NotFound'
         500:
@@ -213,13 +277,15 @@ paths:
         - ApiKeyAuth: []
       responses:
         200:
-          description: The delted user
+          description: The deleted user, with their total count
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/User'
         401:
           $ref: '#/components/responses/Unauthorized'
+        403:
+          $ref: '#/components/responses/Forbidden'
         404:
           $ref: '#/components/responses/NotFound'
         500:
@@ -263,12 +329,25 @@ paths:
                     type: integer
                     description: The user's count
         400:
-          $ref: '#/components/responses/BadRequest'
+          description: >
+            The spawn token is missing or can't be redeemed, for example
+            "spawnToken is required" (validator error array), "jwt not
+            active", "jwt expired", "Spawn token already used or expired",
+            "Token does not belong to user" or "Invalid token type"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+              example:
+                error: 'Spawn token already used or expired'
         401:
           $ref: '#/components/responses/Unauthorized'
+        403:
+          $ref: '#/components/responses/Forbidden'
         404:
           $ref: '#/components/responses/NotFound'
         429:
+          description: Too many requests (3 per 30 seconds per user)
           $ref: '#/components/responses/TooManyRequests'
         500:
           $ref: '#/components/responses/InternalServerError'
@@ -277,6 +356,7 @@ paths:
     get:
       summary: Get the status of the server
       tags: [Config]
+      security: []
       responses:
         200:
           description: The status of the server
@@ -313,13 +393,12 @@ paths:
           name: spawn-rate
           required: false
           description: >-
-            The user's spawn-rate slider (0.1-1). Values outside the range are
-            clamped, so this can only slow spawning down. Applies to the next
+            The user's spawn-rate slider (0.1-1), so this can only slow
+            spawning down. Values above 1 count as 1, values below 0.1 as 0.1,
+            and 0, negative values or non-numbers as 1. Applies to the next
             schedule if one is already active.
           schema:
             type: number
-            minimum: 0.1
-            maximum: 1
             default: 1
       responses:
         200:
@@ -330,8 +409,23 @@ paths:
                 $ref: '#/components/schemas/SpawnToken'
         401:
           $ref: '#/components/responses/Unauthorized'
+        403:
+          $ref: '#/components/responses/Forbidden'
+        404:
+          $ref: '#/components/responses/NotFound'
+        429:
+          description: Too many requests (20 per 30 seconds per user)
+          $ref: '#/components/responses/TooManyRequests'
         500:
           $ref: '#/components/responses/InternalServerError'
+        503:
+          description: No balloon types are set up
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: 'No balloon types are set up'
 
   /api/configuration:
     get:
@@ -348,12 +442,19 @@ paths:
                 $ref: '#/components/schemas/Config'
         401:
           $ref: '#/components/responses/Unauthorized'
+        403:
+          $ref: '#/components/responses/Forbidden'
+        404:
+          $ref: '#/components/responses/NotFound'
         500:
           $ref: '#/components/responses/InternalServerError'
 
   /api/leaderboard:
     get:
       summary: Get the leaderboard
+      description: >
+        Users with a username and at least one pop in the period, best first.
+        Users with equal counts share a rank.
       tags: [Statistics]
       security:
         - ApiKeyAuth: []
@@ -373,6 +474,7 @@ paths:
           schema:
             type: integer
             minimum: 0
+            maximum: 100000
             default: 0
             description: The number of users to skip
         - in: query
@@ -380,14 +482,14 @@ paths:
           required: false
           schema:
             type: string
-            format: iso-date
-            description: The start date of the leaderboard
+            format: date-time
+            description: The start date of the leaderboard; must be after 2024-07-01
         - in: query
           name: end-date
           required: false
           schema:
             type: string
-            format: iso-date
+            format: date-time
             description: The end date of the leaderboard
       responses:
         200:
@@ -398,22 +500,46 @@ paths:
                 type: object
                 properties:
                   user:
-                    description: The user making the request
+                    description: >
+                      The user making the request; `count` is their count in
+                      the same period as the leaderboard
                     $ref: '#/components/schemas/User'
                   rank:
-                    type: integer
-                    description: The position on the leaderboard of the user making the request
-                    nullable: true
+                    type: [integer, 'null']
+                    description: >
+                      The position on the leaderboard of the user making the
+                      request; null when they have no username or no pops in
+                      the period
                   topUsers:
                     type: array
                     items:
                       $ref: '#/components/schemas/User'
                 required:
+                  - 'user'
+                  - 'rank'
                   - 'topUsers'
         400:
-          $ref: '#/components/responses/BadRequest'
+          description: Invalid query parameters, or the start date is after the end date
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                invalid:
+                  value:
+                    error: 'Invalid query parameters'
+                range:
+                  value:
+                    error: 'Start date must be before end date'
         401:
           $ref: '#/components/responses/Unauthorized'
+        403:
+          $ref: '#/components/responses/Forbidden'
+        404:
+          $ref: '#/components/responses/NotFound'
+        429:
+          description: Too many requests (30 per minute per user)
+          $ref: '#/components/responses/TooManyRequests'
         500:
           $ref: '#/components/responses/InternalServerError'
   /api/statistics:
@@ -438,11 +564,19 @@ paths:
 
         401:
           $ref: '#/components/responses/Unauthorized'
+        403:
+          $ref: '#/components/responses/Forbidden'
+        404:
+          $ref: '#/components/responses/NotFound'
         500:
           $ref: '#/components/responses/InternalServerError'
   /api/statistics/history:
     get:
-      description: Get the pop history of the user
+      summary: Get the pop history
+      description: >
+        Pops per balloon type per day, week or month, depending on the length
+        of the period (up to 31 days, up to 365 days, longer). Buckets are cut
+        in UTC. Without `id` it is everyone's history; with `id` only your own.
       tags: [Statistics]
       security:
         - ApiKeyAuth: []
@@ -453,21 +587,21 @@ paths:
           schema:
             type: string
             format: date-time
-            description: The start date of the history
-            default: '2024-07-01T00:00:00.000Z'
+            description: The start date of the history; must be after 2024-07-01
+            example: '2024-07-01T00:00:00.000Z'
         - in: query
           name: end-date
           required: false
           schema:
             type: string
             format: date-time
-            description: The end date of the history
+            description: The end date of the history; defaults to now
         - in: query
           name: id
           required: false
           schema:
             type: string
-            description: Id of your user to only get your history
+            description: Your own user id, to only get your history
       responses:
         200:
           description: The pop history between the start and end date
@@ -480,6 +614,31 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/HistoryNode'
+                  bucket:
+                    type: string
+                    enum: ['day', 'week', 'month']
+                    description: The length of one history node
+                required:
+                  - history
+                  - bucket
+        400:
+          description: >
+            start-date is missing or before 2024-07-01, a date is invalid,
+            start-date is after end-date, or `id` is another user's id
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+              example:
+                error: 'You can only see your own history'
+        401:
+          $ref: '#/components/responses/Unauthorized'
+        403:
+          $ref: '#/components/responses/Forbidden'
+        404:
+          $ref: '#/components/responses/NotFound'
+        500:
+          $ref: '#/components/responses/InternalServerError'
   /api/statistics/scores:
     get:
       summary: Get the amount of popped balloons per type
@@ -488,20 +647,34 @@ paths:
         - ApiKeyAuth: []
       responses:
         200:
-          description: The amount of popped balloons per type
+          description: The user's number of pops per balloon type
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   scores:
-                    type: object
-                    description: The amount of popped balloons per type
-                    additionalProperties:
-                      type: integer
-                      description: The score of the user
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                          description: The balloon type
+                        count:
+                          type: integer
+                          description: The user's number of pops of this type
+                      required:
+                        - name
+                        - count
+                required:
+                  - scores
         401:
           $ref: '#/components/responses/Unauthorized'
+        403:
+          $ref: '#/components/responses/Forbidden'
+        404:
+          $ref: '#/components/responses/NotFound'
         500:
           $ref: '#/components/responses/InternalServerError'
 
@@ -514,8 +687,10 @@ paths:
           $ref: '#/components/responses/PartyResponse'
         401:
           $ref: '#/components/responses/Unauthorized'
+        403:
+          $ref: '#/components/responses/Forbidden'
         404:
-          $ref: '#/components/responses/PartyError'
+          $ref: '#/components/responses/NotFound'
         500:
           $ref: '#/components/responses/InternalServerError'
     post:
@@ -533,6 +708,10 @@ paths:
           $ref: '#/components/responses/PartyError'
         401:
           $ref: '#/components/responses/Unauthorized'
+        403:
+          $ref: '#/components/responses/Forbidden'
+        404:
+          $ref: '#/components/responses/NotFound'
         409:
           $ref: '#/components/responses/PartyError'
         500:
@@ -549,10 +728,14 @@ paths:
           $ref: '#/components/responses/PartyError'
         401:
           $ref: '#/components/responses/Unauthorized'
+        403:
+          $ref: '#/components/responses/Forbidden'
         404:
-          $ref: '#/components/responses/PartyError'
+          $ref: '#/components/responses/PartyNotFound'
         409:
           $ref: '#/components/responses/PartyError'
+        429:
+          $ref: '#/components/responses/PartyTooManyRequests'
         500:
           $ref: '#/components/responses/InternalServerError'
 
@@ -584,12 +767,14 @@ paths:
           $ref: '#/components/responses/PartyError'
         401:
           $ref: '#/components/responses/Unauthorized'
+        403:
+          $ref: '#/components/responses/Forbidden'
         404:
-          $ref: '#/components/responses/PartyError'
+          $ref: '#/components/responses/PartyNotFound'
         409:
           $ref: '#/components/responses/PartyError'
         429:
-          $ref: '#/components/responses/PartyError'
+          $ref: '#/components/responses/PartyTooManyRequests'
         500:
           $ref: '#/components/responses/InternalServerError'
 
@@ -615,8 +800,10 @@ paths:
           $ref: '#/components/responses/PartyResponse'
         401:
           $ref: '#/components/responses/Unauthorized'
+        403:
+          $ref: '#/components/responses/Forbidden'
         404:
-          $ref: '#/components/responses/PartyError'
+          $ref: '#/components/responses/PartyNotFound'
         409:
           $ref: '#/components/responses/PartyError'
         500:
@@ -632,10 +819,14 @@ paths:
           $ref: '#/components/responses/PartyResponse'
         401:
           $ref: '#/components/responses/Unauthorized'
+        403:
+          $ref: '#/components/responses/Forbidden'
         404:
-          $ref: '#/components/responses/PartyError'
+          $ref: '#/components/responses/PartyNotFound'
         409:
           $ref: '#/components/responses/PartyError'
+        429:
+          $ref: '#/components/responses/PartyTooManyRequests'
         500:
           $ref: '#/components/responses/InternalServerError'
 
@@ -649,32 +840,30 @@ components:
       schema:
         type: string
   responses:
-    BadRequest: # 400
-      description: 'Bad request'
+    ValidationError: # 400
+      description: 'Bad request: an error message or the validator errors'
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
-          example:
-            error: 'Bad request'
+            $ref: '#/components/schemas/ValidationError'
     Unauthorized: # 401
-      description: 'Unauthorized'
+      description: 'No token in the Authorization header'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
           example:
-            error: 'Invalid token'
+            error: 'Unauthorized'
     Forbidden: # 403
-      description: 'Forbidden'
+      description: 'The token is invalid, expired or not a login token'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
           example:
-            error: 'Forbidden'
+            error: 'Failed to authenticate token'
     NotFound: # 404
-      description: 'Not found'
+      description: 'User not found, for example because the account was deleted'
       content:
         application/json:
           schema:
@@ -716,14 +905,37 @@ components:
         A party error with a message the extension shows as is. 400 invalid
         name or no username, 404 unknown invite code, not in a party or member
         not found, 409 party full, already in a party, the 24 hour wait or host
-        only, 429 too many join attempts. Party errors never use 403, which the
-        extension treats as an expired session.
+        only. Party errors never use 401 or 403, which the extension treats as
+        an expired session.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/PartyError'
           example:
             message: 'You can join a new party in 5 hours'
+    PartyNotFound: # 404
+      description: >
+        A party error (`message`): unknown invite code, not in a party or
+        member not found. Or `{ error: 'User not found' }` when the account
+        was deleted.
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/PartyError'
+              - $ref: '#/components/schemas/Error'
+          example:
+            message: 'You are not in a party'
+    PartyTooManyRequests: # 429
+      description: >
+        Too many attempts (10 per 15 minutes per user, counted separately for
+        each route)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/PartyError'
+          example:
+            message: 'Too many attempts. Try again later.'
 
   requestBodies:
     PartyName:
@@ -795,18 +1007,21 @@ components:
           description: The balloon type the backend chose
         spawnAt:
           type: number
-          description: Unix timestamp when the balloon should spawn
+          description: Unix timestamp (ms) when the balloon should spawn
         expiresAt:
           type: number
-          description: Unix timestamp when the token expires (spawnAt + 30s)
+          description: >-
+            Unix timestamp (ms) when the token expires (spawnAt + 30s; spawnAt
+            + 5 minutes for a new user's first balloon)
     User:
+      type: object
       properties:
         id:
           type: string
           description: The user's id
         username:
           type: string
-          description: The user's username
+          description: The user's username (omitted when not set)
         email:
           type: string
           description: The user's email (will only be returned if the user is the same as the one making the request)
@@ -826,32 +1041,54 @@ components:
           description: The date the user was created
       required:
         - id
-        - username
         - count
         - updatedAt
         - createdAt
     HistoryNode:
+      type: object
       properties:
         date:
           type: string
           format: date-time
-          description: The date the balloon was popped
+          description: The start of the day, week or month (UTC)
         pops:
           type: object
-          properties:
-            # key is the name of the balloon, value is the number of pops
-            [key: string]:
-              type: integer
-              description: The number of pops of this balloon type
-              minimum: 0
+          description: The number of pops per balloon type name
+          additionalProperties:
+            type: integer
+            minimum: 0
       required:
         - date
         - pops
     Error:
+      type: object
       properties:
         error:
           type: string
           description: The error message
+      required:
+        - 'error'
+    ValidationError:
+      type: object
+      properties:
+        error:
+          oneOf:
+            - type: string
+              description: The error message
+            - type: array
+              description: The express-validator errors
+              items:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  msg:
+                    type: string
+                  path:
+                    type: string
+                  location:
+                    type: string
+                  value: {}
       required:
         - 'error'
 
@@ -872,8 +1109,7 @@ components:
           type: string
           format: date-time
           description: >
-            The next Monday 00:00; seasons run Monday to Monday. Time zone set
-            by PARTY_SEASON_TIME_ZONE in api/utils.ts.
+            The next Monday 00:00 UTC; seasons run Monday to Monday.
         seasonCount:
           type: integer
           description: >
@@ -914,3 +1150,4 @@ components:
       type: apiKey
       in: header
       name: authorization
+      description: The raw login JWT, without a "Bearer" prefix
