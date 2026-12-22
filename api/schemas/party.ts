@@ -11,7 +11,7 @@ export type Party = {
   hostId: mongoose.Types.ObjectId;
 };
 
-export const schema = new mongoose.Schema<Party>({
+const schema = new mongoose.Schema<Party>({
   name: {
     type: String,
     required: true,
@@ -28,5 +28,5 @@ export const schema = new mongoose.Schema<Party>({
 });
 export type PartyDocument = MongooseDocumentType<Party>;
 
-export const model = mongoose.model<Party>(name, schema);
+const model = mongoose.model<Party>(name, schema);
 export default model;

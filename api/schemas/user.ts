@@ -7,7 +7,6 @@ export type User = {
   username?: string;
   email?: string;
   recoveryHash?: string;
-  recoveryCreatedAt?: Date;
   partyId?: mongoose.Types.ObjectId;
   // Picks the next host: the member who joined first.
   partyJoinedAt?: Date;
@@ -16,7 +15,7 @@ export type User = {
   updatedAt: Date;
 };
 
-export const schema = new mongoose.Schema({
+const schema = new mongoose.Schema({
   username: {
     type: String,
   },
@@ -27,9 +26,6 @@ export const schema = new mongoose.Schema({
     type: String,
     unique: true,
     sparse: true,
-  },
-  recoveryCreatedAt: {
-    type: Date,
   },
   partyId: {
     type: mongoose.Schema.Types.ObjectId,
@@ -48,11 +44,9 @@ export const schema = new mongoose.Schema({
 });
 export type UserDocument = MongooseDocumentType<User>;
 
-schema.pre('save', function (next) {
-  const now = new Date();
-  this.updatedAt = now;
-  next();
+schema.pre('save', function () {
+  this.updatedAt = new Date();
 });
 
-export const model = mongoose.model<User>(name, schema);
+const model = mongoose.model<User>(name, schema);
 export default model;

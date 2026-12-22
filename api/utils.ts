@@ -1,6 +1,4 @@
-import { createHash, randomBytes, randomInt } from 'crypto';
-import { Request, Response } from 'express';
-import NodeCache from 'node-cache';
+import { createHash, randomInt, randomUUID } from 'crypto';
 import jwt from 'jsonwebtoken';
 import mongoose, { PipelineStage } from 'mongoose';
 import { ValidationChain } from 'express-validator';
@@ -11,7 +9,7 @@ import User, {
 import Count, { name as countCollection } from './schemas/count';
 import Balloon, {
   name as balloonCollection,
-  BalloonDocument,
+  type Season,
 } from './schemas/balloon';
 import CountHistory from './schemas/counthistory';
 import {
@@ -19,39 +17,50 @@ import {
   HistoryNode,
   HistoryResponse,
   JWTSignature,
-  MongooseDocumentType,
   ResponseSchema,
   SpawnTokenPayload,
 } from './const';
 import SpawnToken, { SpawnTokenDocument } from './schemas/spawn-token';
 import Party, { PartyDocument } from './schemas/party';
+import { HttpError } from './middleware/error_handler';
 import { containsBadWords } from './profanity';
 
-type LeaderboardUser = MongooseDocumentType<{
-  count: number;
-  additionalCount: number;
-  rank: number;
-  user: UserDocument;
-}>;
+// ─── Cache ────────────────────────────────────────────────────────────────
 
-const cache = new NodeCache();
-enum CacheLocation {
-  LEADERBOARD,
-  TOTAL_POPPED,
-}
+const cache = new Map<string, { value: Promise<unknown>; expires: number }>();
+
+/**
+ * Returns the cached result of `load`, or runs it and keeps the result for
+ * `ttlMs`. Concurrent callers share one run.
+ */
+const remember = <T>(
+  key: string,
+  ttlMs: number,
+  load: () => Promise<T>,
+): Promise<T> => {
+  const now = Date.now();
+  const hit = cache.get(key);
+  if (hit && hit.expires > now) return hit.value as Promise<T>;
+
+  for (const [oldKey, entry] of cache) {
+    if (entry.expires <= now) cache.delete(oldKey);
+  }
+  const value = load();
+  cache.set(key, { value, expires: now + ttlMs });
+  value.catch(() => cache.delete(key));
+  return value;
+};
+
+// ─── General ──────────────────────────────────────────────────────────────
 
 export const validateEnv = () => {
-  if (!process.env.DATABASE_URL) {
-    console.error('No database URL provided');
-    process.exit(1);
+  for (const name of ['DATABASE_URL', 'JWT_SECRET']) {
+    if (!process.env[name]) {
+      console.error(`${name} is not set`);
+      process.exit(1);
+    }
   }
-
-  if (!process.env.JWT_SECRET) {
-    console.error('No secret key provided');
-    process.exit(1);
-  }
-
-  if (process.env.JWT_SECRET && process.env.JWT_SECRET.length < 32) {
+  if (process.env.JWT_SECRET!.length < 32) {
     console.error('JWT_SECRET must be at least 32 characters');
     process.exit(1);
   }
@@ -65,6 +74,9 @@ export const testOrigin = (origin: string) => {
     dynamicExtensionSchemes.some((scheme) => origin.startsWith(scheme))
   );
 };
+
+// Pop history starts here; earlier pops only exist as a total per user.
+const HISTORY_START = new Date(Date.UTC(2024, 6, 1));
 
 export const nameNotAllowedMessage =
   'This name is not allowed. Please choose another one.';
@@ -83,7 +95,76 @@ export const validation = {
       .custom((value: string) => !containsBadWords(value))
       .withMessage(nameNotAllowedMessage),
   objectId: (id: string) => mongoose.Types.ObjectId.isValid(id),
+  /** An optional start date, after the start of the pop history. */
+  startDate: (chain: ValidationChain) =>
+    chain
+      .optional()
+      .isISO8601()
+      .bail()
+      .custom((value: string) => {
+        if (new Date(value) < HISTORY_START)
+          throw new Error('Start date must be after 2024-07-01');
+        return true;
+      }),
 };
+
+/** Throws a 400 when the start date comes after the end date. */
+export const checkDateRange = (
+  startDate?: Date | null,
+  endDate?: Date | null,
+) => {
+  if (startDate && startDate > (endDate ?? new Date())) {
+    throw new HttpError(400, 'Start date must be before end date');
+  }
+};
+
+/**
+ * The lowest (`start`) or highest (`end`) ObjectId made at the date's second.
+ * Pops store their time in their _id, so this filters pops by date. Dates
+ * outside what an ObjectId can hold (1970 to 2106) are clamped.
+ */
+export const objectIdAt = (date: Date, edge: 'start' | 'end') => {
+  const seconds = Math.min(
+    Math.max(Math.floor(date.getTime() / 1000), 0),
+    0xffffffff,
+  );
+  return new mongoose.Types.ObjectId(
+    seconds.toString(16).padStart(8, '0') +
+      (edge === 'start' ? '0' : 'f').repeat(16),
+  );
+};
+
+const dateRangeMatch = (startDate?: Date | null, endDate?: Date | null) => {
+  const _id: Record<string, mongoose.Types.ObjectId> = {};
+  if (startDate) _id.$gte = objectIdAt(startDate, 'start');
+  if (endDate) _id.$lte = objectIdAt(endDate, 'end');
+  return Object.keys(_id).length > 0 ? { _id } : {};
+};
+
+/**
+ * Groups pops by `key` and adds up their balloons' values, giving
+ * `{ _id: key, count }` per group.
+ */
+const popValueStages = (key: string): PipelineStage[] => [
+  { $group: { _id: { key, type: '$type' }, pops: { $sum: 1 } } },
+  {
+    $lookup: {
+      from: balloonCollection,
+      localField: '_id.type',
+      foreignField: '_id',
+      as: 'balloon',
+    },
+  },
+  { $unwind: '$balloon' },
+  {
+    $group: {
+      _id: '$_id.key',
+      count: { $sum: { $multiply: ['$pops', '$balloon.value'] } },
+    },
+  },
+];
+
+// ─── Users ────────────────────────────────────────────────────────────────
 
 export const generateToken = (id: string): string => {
   // There is no refresh flow, so an expiring auth token would force users
@@ -108,366 +189,145 @@ export const isValidRecoveryCode = (code: string): boolean =>
   /^[0-9A-HJKMNP-TV-Z]{24}$/.test(normalizeRecoveryCode(code));
 
 export const generateRecoveryCode = (): string => {
-  const bits = Array.from(randomBytes(15))
-    .map((byte) => byte.toString(2).padStart(8, '0'))
-    .join('');
-
   let code = '';
-  for (let i = 0; i < bits.length; i += 5) {
-    code += recoveryCodeAlphabet[parseInt(bits.slice(i, i + 5), 2)];
+  for (let i = 0; i < 24; i++) {
+    code += recoveryCodeAlphabet[randomInt(recoveryCodeAlphabet.length)];
   }
-  return code.match(/.{1,4}/g)!.join('-');
+  return code.match(/.{4}/g)!.join('-');
 };
 
 export const hashRecoveryCode = (code: string): string =>
   createHash('sha256').update(normalizeRecoveryCode(code)).digest('hex');
 
+type UserFields = Pick<UserDocument, '_id' | 'username' | 'updatedAt'> &
+  Partial<Pick<UserDocument, 'email' | 'recoveryHash'>>;
+
+/** Email and recovery code status are only shown to the user themselves. */
 export const formatUser = (
-  user: UserDocument,
-  count: Record<'count', number>,
-  jwt?: JWTSignature,
+  user: UserFields,
+  count: { count: number },
+  self = false,
 ): ResponseSchema['user'] => {
   return {
-    id: user.id || user._id.toString(),
+    id: user._id.toString(),
     username: user.username,
-    email:
-      jwt?.id !== undefined && jwt?.id === user.id ? user.email : undefined,
-    hasRecoveryCode:
-      jwt?.id !== undefined && jwt?.id === user.id
-        ? Boolean(user.recoveryHash)
-        : undefined,
+    email: self ? user.email : undefined,
+    hasRecoveryCode: self ? Boolean(user.recoveryHash) : undefined,
     count: count.count,
     updatedAt: user.updatedAt,
     createdAt: user._id.getTimestamp(),
   };
 };
 
+/** The user with their count, or a 404 when they don't exist. */
 export const getUserAndCount = async (
   id: string,
-  req: Request,
-  res: Response,
+  self: boolean,
 ): Promise<ResponseSchema['user']> => {
-  const user = await User.findById(id);
-  const count = await getUserCount(id);
-
-  if (!user) {
-    res.status(404).json({ error: 'User not found' });
-    throw new Error('User not found');
-  }
-
-  return formatUser(user, count, req.jwt!);
+  const [user, count] = await Promise.all([
+    User.findById(id),
+    getUserCount(id),
+  ]);
+  if (!user) throw new HttpError(404, 'User not found');
+  return formatUser(user, count, self);
 };
 
-export const getUserCount = async (id: string) => {
-  const count: {
-    count: number;
-  } = (
-    await CountHistory.aggregate([
-      {
-        $match: {
-          user: new mongoose.Types.ObjectId(id),
-        },
-      },
-      {
-        $group: {
-          _id: {
-            user: '$user',
-            type: '$type',
-          },
-          popCount: {
-            $sum: 1,
-          },
-        },
-      },
-      {
-        $lookup: {
-          from: balloonCollection,
-          localField: '_id.type',
-          foreignField: '_id',
-          as: 'balloonDetails',
-        },
-      },
-      {
-        $unwind: '$balloonDetails',
-      },
-      {
-        $addFields: {
-          count: {
-            $multiply: ['$popCount', '$balloonDetails.value'],
-          },
-        },
-      },
-      {
-        $group: {
-          _id: null,
-          user: {
-            $first: '$_id.user',
-          },
-          count: {
-            $sum: '$count',
-          },
-        },
-      },
-      {
-        $lookup: {
-          from: countCollection,
-          localField: 'user',
-          foreignField: '_id',
-          as: 'userCount',
-        },
-      },
-      {
-        $addFields: {
-          count: {
-            $add: [
-              '$count',
-              {
-                $ifNull: [{ $arrayElemAt: ['$userCount.count', 0] }, 0],
-              },
-            ],
-          },
-        },
-      },
-    ])
-  )[0] ?? { count: 0 };
-
-  return count;
-};
-
-export const fetchLeaderboard = async (
-  limit: number,
-  skip: number,
-  userId: string,
+/**
+ * The user's pop count, weighted by balloon value, in the date range. Without
+ * a start date, the total from before the pop history counts too.
+ */
+export const getUserCount = async (
+  id: string,
   startDate?: Date | null,
   endDate?: Date | null,
-): Promise<{
-  leaderboard: LeaderboardUser[];
-  userRank: { rank: number }[];
-}> => {
-  const cacheKey = `${CacheLocation.LEADERBOARD}-${limit}-${skip}-${userId}-${startDate?.getTime()}-${endDate?.getTime()}`;
+): Promise<{ count: number }> => {
+  const user = new mongoose.Types.ObjectId(id);
+  const [pops, legacy] = await Promise.all([
+    CountHistory.aggregate<{ count: number }>([
+      { $match: { user, ...dateRangeMatch(startDate, endDate) } },
+      ...popValueStages('$user'),
+    ]),
+    startDate ? null : Count.findById(user).select('count').lean(),
+  ]);
+  return { count: (pops[0]?.count ?? 0) + (legacy?.count ?? 0) };
+};
 
-  const cachedLoaderboard:
-    | {
-        leaderboard: LeaderboardUser[];
-        userRank: { rank: number }[];
-      }
-    | undefined = cache.get(cacheKey);
-  if (cachedLoaderboard) {
-    return cachedLoaderboard;
-  }
+// ─── Leaderboard and statistics ───────────────────────────────────────────
 
-  const matchStages: PipelineStage[] = [];
-  if (startDate) {
-    const startObjectId = new mongoose.Types.ObjectId(
-      Math.floor(startDate.getTime() / 1000).toString(16) + '0000000000000000',
-    );
-    matchStages.push({ $match: { _id: { $gte: startObjectId } } });
-  }
-  if (endDate) {
-    const endObjectId = new mongoose.Types.ObjectId(
-      Math.floor(endDate.getTime() / 1000).toString(16) + 'ffffffffffffffff',
-    );
-    matchStages.push({ $match: { _id: { $lte: endObjectId } } });
-  }
+export type RankedUser = UserFields & { count: number; rank: number };
 
-  // If there is no start date, we need to take the old counts into consideration
-  const oldCounts: PipelineStage[] = [];
-  if (!startDate) {
-    oldCounts.push(
-      {
-        $lookup: {
-          from: countCollection,
-          localField: '_id',
-          foreignField: '_id',
-          as: 'userCount',
-        },
-      },
-      {
-        $addFields: {
-          count: {
-            $add: [
-              '$count',
+/**
+ * Everyone with a username and at least one pop in the range, best first.
+ * Equal counts share a rank. Cached for a minute per range.
+ */
+export const fetchRanking = (
+  startDate?: Date | null,
+  endDate?: Date | null,
+): Promise<RankedUser[]> =>
+  remember(
+    `ranking-${startDate?.getTime()}-${endDate?.getTime()}`,
+    60 * 1000,
+    async () => {
+      const ranking = await CountHistory.aggregate<{
+        _id: mongoose.Types.ObjectId;
+        count: number;
+        rank: number;
+        user: UserFields;
+      }>([
+        { $match: dateRangeMatch(startDate, endDate) },
+        ...popValueStages('$user'),
+        // Totals from before the pop history belong to every range without
+        // a start date.
+        ...(startDate
+          ? []
+          : [
               {
-                $ifNull: [{ $arrayElemAt: ['$userCount.count', 0] }, 0],
+                $unionWith: {
+                  coll: countCollection,
+                  pipeline: [{ $project: { count: 1 } }],
+                },
               },
-            ],
+              { $group: { _id: '$_id', count: { $sum: '$count' } } },
+            ]),
+        { $match: { count: { $gt: 0 } } },
+        {
+          $lookup: {
+            from: userCollection,
+            localField: '_id',
+            foreignField: '_id',
+            pipeline: [{ $project: { username: 1, updatedAt: 1 } }],
+            as: 'user',
           },
         },
-      },
-    );
-  }
-
-  const counts: {
-    leaderboard: LeaderboardUser[];
-    userRank: { rank: number }[];
-  } = (
-    await CountHistory.aggregate([
-      // 1. Match the date range if applicable
-      ...matchStages,
-      // 2. Group by user and balloon type
-      {
-        $group: {
-          _id: {
-            user: '$user',
-            type: '$type',
-          },
-          popCount: {
-            $sum: 1,
+        { $unwind: '$user' },
+        { $match: { 'user.username': { $nin: [null, ''] } } },
+        {
+          $setWindowFields: {
+            sortBy: { count: -1 },
+            output: { rank: { $rank: {} } },
           },
         },
-      },
-      // 3. Take balloon values into consideration
-      {
-        $lookup: {
-          from: balloonCollection,
-          localField: '_id.type',
-          foreignField: '_id',
-          as: 'balloonDetails',
-        },
-      },
-      {
-        $unwind: '$balloonDetails',
-      },
-      {
-        $addFields: {
-          count: {
-            $multiply: ['$popCount', '$balloonDetails.value'],
-          },
-        },
-      },
-      // 4. Calculate the total count for each user
-      {
-        $group: {
-          _id: '$_id.user',
-          count: {
-            $sum: '$count',
-          },
-        },
-      },
-      {
-        $lookup: {
-          from: userCollection,
-          localField: '_id',
-          foreignField: '_id',
-          as: 'user',
-        },
-      },
-      {
-        $unwind: '$user',
-      },
-      // 5. Filter out users without a username
-      {
-        $match: {
-          'user.username': {
-            $ne: null,
-          },
-        },
-      },
-      // 6. Take old counts into consideration if applicable
-      ...oldCounts,
-      // Sort by count in descending order
-      {
-        $sort: {
-          count: -1,
-        },
-      },
-      // 7. Add a rank to each user
-      {
-        $group: {
-          _id: null,
-          users: {
-            $push: {
-              user: '$user',
-              count: '$count',
-            },
-          },
-        },
-      },
-      {
-        $unwind: {
-          path: '$users',
-          includeArrayIndex: 'rank',
-        },
-      },
-      {
-        $replaceRoot: {
-          newRoot: {
-            user: '$users.user',
-            count: '$users.count',
-            rank: {
-              $add: ['$rank', 1],
-            },
-          },
-        },
-      },
-      // 8. Split the result into the leaderboard and the user's rank
-      {
-        $facet: {
-          leaderboard: [
-            { $skip: skip }, // only return the requested number of documents
-            { $limit: limit },
-          ],
-          userRank: [
-            { $match: { 'user._id': new mongoose.Types.ObjectId(userId) } },
-            { $project: { rank: 1 } },
-          ],
-        },
-      },
-    ])
-  )[0];
-
-  cache.set(cacheKey, counts, 60);
-  return counts;
-};
-
-export const fetchTotalPopped = async (): Promise<number> => {
-  const cachedTotalPopped: number | undefined = cache.get(
-    CacheLocation.TOTAL_POPPED,
+        // Same order on every request, so pages never skip or repeat a tie.
+        { $sort: { rank: 1, _id: 1 } },
+      ]);
+      return ranking.map(({ user, count, rank }) => ({
+        ...user,
+        count,
+        rank,
+      }));
+    },
   );
-  if (cachedTotalPopped) {
-    return cachedTotalPopped;
-  }
 
-  const countSum: { total: number } = (
-    await Count.aggregate([
-      { $group: { _id: null, total: { $sum: '$count' } } },
-    ]).exec()
-  )[0];
-
-  const totalPopped = countSum.total + (await CountHistory.countDocuments());
-
-  cache.set(CacheLocation.TOTAL_POPPED, totalPopped, 5 * 60);
-
-  return totalPopped;
-};
-
-export const fetchBalloonType = async (
-  nameOrId: string,
-): Promise<BalloonDocument> => {
-  const cacheKey = `${balloonCollection}-${nameOrId}`;
-
-  // Cache a plain object, not the Mongoose document — node-cache clones on
-  // set, and cloning a document with nested subdocuments (e.g. season) crashes.
-  const cachedBalloon: Record<string, unknown> | undefined =
-    cache.get(cacheKey);
-  if (cachedBalloon) {
-    return Balloon.hydrate(cachedBalloon) as BalloonDocument;
-  }
-
-  // Accept either a balloon name or an ObjectId
-  const isObjectId = /^[0-9a-fA-F]{24}$/.test(nameOrId);
-  const balloon: BalloonDocument | null = isObjectId
-    ? await Balloon.findById(nameOrId)
-    : await Balloon.findOne({ name: nameOrId });
-
-  if (!balloon) {
-    throw new Error('Balloon not found');
-  }
-
-  cache.set(cacheKey, balloon.toObject(), 60 * 60); // cache for 1 hour
-
-  return balloon;
-};
+export const fetchTotalPopped = (): Promise<number> =>
+  remember('totalPopped', 5 * 60 * 1000, async () => {
+    const [legacy, pops] = await Promise.all([
+      Count.aggregate<{ total: number }>([
+        { $group: { _id: null, total: { $sum: '$count' } } },
+      ]),
+      CountHistory.estimatedDocumentCount(),
+    ]);
+    return (legacy[0]?.total ?? 0) + pops;
+  });
 
 const historyBucket = (startDate: Date, endDate: Date): HistoryBucket => {
   const days = (endDate.getTime() - startDate.getTime()) / 86400000;
@@ -498,6 +358,7 @@ const nextBucketStart = (date: Date, bucket: HistoryBucket): Date => {
   return result;
 };
 
+/** Pops per balloon type per day, week or month (in UTC). */
 export const fetchHistory = async (
   startDate: Date,
   endDate: Date,
@@ -507,20 +368,11 @@ export const fetchHistory = async (
   const firstBucket = bucketStart(startDate, bucket);
   const afterLastBucket = nextBucketStart(bucketStart(endDate, bucket), bucket);
 
-  // Convert startDate and endDate to their equivalent ObjectId representations
-  const startObjectId =
-    Math.floor(startDate.getTime() / 1000).toString(16) + '0000000000000000';
-  const endObjectId =
-    Math.floor(endDate.getTime() / 1000).toString(16) + 'ffffffffffffffff';
-
   // $dateTrunc and $densify require MongoDB 5.0/5.1 respectively.
   const pipeline: PipelineStage[] = [
     {
       $match: {
-        _id: {
-          $gte: new mongoose.Types.ObjectId(startObjectId),
-          $lte: new mongoose.Types.ObjectId(endObjectId),
-        },
+        ...dateRangeMatch(startDate, endDate),
         ...(id ? { user: new mongoose.Types.ObjectId(id) } : {}),
       },
     },
@@ -598,52 +450,24 @@ export const fetchHistory = async (
   return { history: emptyHistory, bucket };
 };
 
-export const fetchScores = async (
-  id: string,
-): Promise<
-  {
-    name: string;
-    count: number;
-  }[]
-> => {
-  const scores = (await CountHistory.aggregate([
-    {
-      $match: {
-        user: new mongoose.Types.ObjectId(id),
-      },
-    },
-    {
-      $group: {
-        _id: '$type',
-        count: {
-          $sum: 1,
-        },
-      },
-    },
+/** The user's number of pops per balloon type. */
+export const fetchScores = (id: string) =>
+  CountHistory.aggregate<{ name: string; count: number }>([
+    { $match: { user: new mongoose.Types.ObjectId(id) } },
+    { $group: { _id: '$type', count: { $sum: 1 } } },
     {
       $lookup: {
-        from: 'balloons',
+        from: balloonCollection,
         localField: '_id',
         foreignField: '_id',
         as: 'balloon',
       },
     },
-    {
-      $unwind: '$balloon',
-    },
-    {
-      $project: {
-        _id: 0,
-        name: '$balloon.name',
-        count: 1,
-      },
-    },
-  ]).exec()) as { name: string; count: number }[];
+    { $unwind: '$balloon' },
+    { $project: { _id: 0, name: '$balloon.name', count: 1 } },
+  ]).exec();
 
-  return scores;
-};
-
-// ─── Spawn Token Utilities ────────────────────────────────────────────────
+// ─── Spawn tokens ─────────────────────────────────────────────────────────
 
 // How long a balloon stays poppable after its scheduled spawn time.
 const SPAWN_TOKEN_TTL_MS = 30 * 1000;
@@ -737,20 +561,19 @@ export const getOrCreateSpawnSchedule = async (
         randomBetween(Math.round(min / spawnRate), Math.round(max / spawnRate));
   const expiresAt =
     spawnAt + (pops === 0 ? ONBOARDING_TOKEN_TTL_MS : SPAWN_TOKEN_TTL_MS);
-  const nonce = crypto.randomUUID();
+  const nonce = randomUUID();
 
+  // nbf keeps the token unusable before the scheduled spawn time; exp ends
+  // the poppable window. jwt.verify enforces both. JWT times are in whole
+  // seconds: rounding up never lets a balloon be popped early.
   const payload: SpawnTokenPayload = {
     sub: userId,
     type: 'spawn',
     nonce,
-    spawnAt,
+    nbf: Math.ceil(spawnAt / 1000),
+    exp: Math.ceil(expiresAt / 1000),
   };
-  const token = jwt.sign(payload, process.env.JWT_SECRET!, {
-    // nbf keeps the token unusable before the scheduled spawn time; exp ends
-    // the poppable window. jwt.verify enforces both.
-    notBefore: Math.max(0, Math.floor((spawnAt - now) / 1000)),
-    expiresIn: Math.ceil((expiresAt - now) / 1000),
-  });
+  const token = jwt.sign(payload, process.env.JWT_SECRET!);
 
   try {
     return await SpawnToken.create({
@@ -770,29 +593,28 @@ export const getOrCreateSpawnSchedule = async (
   }
 };
 
-export const verifySpawnToken = (token: string): Promise<SpawnTokenPayload> => {
-  return new Promise((resolve, reject) => {
-    jwt.verify(token, process.env.JWT_SECRET!, (err, decoded) => {
-      if (err) {
-        reject(err);
-        return;
-      }
-      resolve(decoded as SpawnTokenPayload);
-    });
-  });
-};
-
+/**
+ * Redeems the spawn token once and returns the id of its balloon type.
+ * Throws a 400 when the token is not valid for this user right now.
+ */
 export const consumeSpawnToken = async (
   token: string,
   userId: string,
-): Promise<{ balloon: string }> => {
-  const payload = await verifySpawnToken(token);
+): Promise<mongoose.Types.ObjectId> => {
+  let payload: SpawnTokenPayload;
+  try {
+    payload = jwt.verify(token, process.env.JWT_SECRET!, {
+      algorithms: ['HS256'],
+    }) as SpawnTokenPayload;
+  } catch (e) {
+    throw new HttpError(400, (e as Error).message);
+  }
 
   if (payload.type !== 'spawn') {
-    throw new Error('Invalid token type');
+    throw new HttpError(400, 'Invalid token type');
   }
   if (payload.sub !== userId) {
-    throw new Error('Token does not belong to user');
+    throw new HttpError(400, 'Token does not belong to user');
   }
 
   // Atomically delete the schedule so the token can only be redeemed once.
@@ -803,32 +625,20 @@ export const consumeSpawnToken = async (
   });
 
   if (!result) {
-    throw new Error('Spawn token already used or expired');
+    throw new HttpError(400, 'Spawn token already used or expired');
   }
 
-  return { balloon: result.balloon.toString() };
+  return result.balloon;
 };
 
-type BalloonPlain = {
-  _id: mongoose.Types.ObjectId;
-  name: string;
-  value: number;
-  spawn_chance: number;
-  season?: {
-    start: { month: number; day: number };
-    end: { month: number; day: number };
-    timeZone?: string;
-  };
-};
-
-export const selectBalloonType = async (
-  now: Date = new Date(),
-): Promise<BalloonPlain> => {
+const selectBalloonType = async (now: Date = new Date()) => {
   const balloons = await Balloon.find({}).lean();
-  const eligible = balloons.filter((b) => {
-    if (!b.season) return true;
-    return isInSeason(b.season, now);
-  });
+  if (balloons.length === 0) {
+    throw new HttpError(503, 'No balloon types are set up');
+  }
+  const eligible = balloons.filter(
+    (b) => !b.season || isInSeason(b.season, now),
+  );
 
   if (eligible.length === 0) {
     // Fall back to all balloons if none are in season
@@ -844,14 +654,7 @@ export const selectBalloonType = async (
   return eligible[eligible.length - 1];
 };
 
-export const isInSeason = (
-  season: {
-    start: { month: number; day: number };
-    end: { month: number; day: number };
-    timeZone?: string;
-  },
-  date: Date = new Date(),
-): boolean => {
+const isInSeason = (season: Season, date: Date): boolean => {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: season.timeZone,
     month: 'numeric',
@@ -868,17 +671,15 @@ export const isInSeason = (
     : current >= start || current <= end;
 };
 
-// ─── Party Utilities ──────────────────────────────────────────────────────
+// ─── Parties ──────────────────────────────────────────────────────────────
 
 // Configuration for every party; not stored per party.
 export const PARTY_MAX_MEMBERS = 6;
 // How long a player waits after leaving (or being removed) before they can
 // join or create another party.
 export const PARTY_REJOIN_WAIT_MS = 24 * 60 * 60 * 1000;
-// Seasons run from Monday 00:00 to the next Monday 00:00 in this time zone.
-// Still to decide between 'UTC' and 'Europe/Brussels'; any IANA name works.
-export const PARTY_SEASON_TIME_ZONE = 'UTC';
 
+// The extension only accepts codes of exactly 4 characters from this alphabet.
 const partyCodeAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 
 export const generatePartyCode = (): string => {
@@ -894,66 +695,23 @@ export const isDuplicateKeyError = (e: unknown): boolean =>
   e !== null &&
   (e as { code?: unknown }).code === 11000;
 
-// Milliseconds between the instant and the same wall-clock time in UTC.
-const timeZoneOffset = (instant: number, timeZone: string): number => {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: 'numeric',
-      second: 'numeric',
-    })
-      .formatToParts(new Date(instant))
-      .map((part) => [part.type, Number(part.value)]),
+/** Seasons run from Monday 00:00 UTC to the next Monday. */
+const getPartySeason = (now = new Date()): { start: Date; end: Date } => {
+  const daysSinceMonday = (now.getUTCDay() + 6) % 7;
+  const start = new Date(
+    Date.UTC(
+      now.getUTCFullYear(),
+      now.getUTCMonth(),
+      now.getUTCDate() - daysSinceMonday,
+    ),
   );
-  const wallClock = Date.UTC(
-    parts.year,
-    parts.month - 1,
-    parts.day,
-    parts.hour,
-    parts.minute,
-    parts.second,
-  );
-  return wallClock - Math.floor(instant / 1000) * 1000;
-};
-
-// The instant at which the wall clock in the time zone shows `wallClock`
-// (a time expressed as if it were UTC).
-const zonedTimeToInstant = (wallClock: number, timeZone: string): number => {
-  const guess = wallClock - timeZoneOffset(wallClock, timeZone);
-  return wallClock - timeZoneOffset(guess, timeZone);
-};
-
-export const getPartySeason = (
-  now: Date = new Date(),
-): { start: Date; end: Date } => {
-  const timeZone = PARTY_SEASON_TIME_ZONE;
-  const wallNow = new Date(
-    now.getTime() + timeZoneOffset(now.getTime(), timeZone),
-  );
-  const daysSinceMonday = (wallNow.getUTCDay() + 6) % 7;
-  const monday = Date.UTC(
-    wallNow.getUTCFullYear(),
-    wallNow.getUTCMonth(),
-    wallNow.getUTCDate() - daysSinceMonday,
-  );
-  return {
-    start: new Date(zonedTimeToInstant(monday, timeZone)),
-    end: new Date(zonedTimeToInstant(monday + 7 * 86400000, timeZone)),
-  };
+  return { start, end: new Date(start.getTime() + 7 * 86400000) };
 };
 
 export const formatParty = async (
   party: PartyDocument,
 ): Promise<ResponseSchema['party']> => {
   const season = getPartySeason();
-  const seasonStartId = new mongoose.Types.ObjectId(
-    Math.floor(season.start.getTime() / 1000).toString(16) + '0000000000000000',
-  );
 
   const [members, counts] = await Promise.all([
     User.find({ partyId: party._id })
@@ -961,28 +719,8 @@ export const formatParty = async (
       .select('username'),
     // Pops count with their balloon's value, like the user's own count.
     CountHistory.aggregate<{ _id: mongoose.Types.ObjectId; count: number }>([
-      { $match: { partyId: party._id, _id: { $gte: seasonStartId } } },
-      {
-        $group: {
-          _id: { user: '$user', type: '$type' },
-          pops: { $sum: 1 },
-        },
-      },
-      {
-        $lookup: {
-          from: balloonCollection,
-          localField: '_id.type',
-          foreignField: '_id',
-          as: 'balloon',
-        },
-      },
-      { $unwind: '$balloon' },
-      {
-        $group: {
-          _id: '$_id.user',
-          count: { $sum: { $multiply: ['$pops', '$balloon.value'] } },
-        },
-      },
+      { $match: { partyId: party._id, ...dateRangeMatch(season.start) } },
+      ...popValueStages('$user'),
     ]).exec(),
   ]);
 
@@ -1030,6 +768,11 @@ export const leaveParty = async (
   });
   if (!firstMember) {
     await Party.deleteOne({ _id: partyId });
+    // Someone may have joined while the party was being deleted.
+    await User.updateMany(
+      { partyId },
+      { $unset: { partyId: 1, partyJoinedAt: 1 } },
+    );
     return;
   }
   if (party.hostId.equals(userId)) {

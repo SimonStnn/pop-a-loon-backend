@@ -1,41 +1,57 @@
 import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
 import { Request, Response, NextFunction } from 'express';
-import { JWTSignature } from '@/const';
+import User from '../schemas/user';
 
-// Middleware function to authenticate user
-export default (req: Request, res: Response, next: NextFunction) => {
-  // Extract JWT token from request headers
-  const token = req.headers.authorization;
+// These endpoints are deliberately public.
+const publicPaths = ['/user/new', '/auth/recover', '/status'];
 
-  // These endpoints are deliberately public
-  if (['/user/new', '/auth/recover', '/status'].includes(req.path)) {
+/**
+ * Checks the token in the Authorization header (sent without "Bearer") and
+ * that its user still exists. The extension reads 401 and 403 as a session
+ * that needs recovery.
+ */
+export default async (req: Request, res: Response, next: NextFunction) => {
+  // Express routes ignore case and a trailing slash, so match the same way.
+  const path = req.path.toLowerCase().replace(/\/+$/, '');
+  if (publicPaths.includes(path)) {
     next();
     return;
   }
 
-  // Check if token is provided
+  const token = req.headers.authorization;
   if (!token) {
-    return res.status(401).json({ error: 'Unauthorized' });
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
   }
 
-  // Verify JWT token. Expiry is ignored: tokens issued before expiry was
-  // dropped still carry an exp claim, and users without a recovery code
-  // would otherwise lose their account when it passes.
-  jwt.verify(
-    token,
-    process.env.JWT_SECRET!,
-    { algorithms: ['HS256'], ignoreExpiration: true },
-    (err, decoded) => {
-      if (err) {
-        return res
-          .status(403)
-          .json({ message: 'Failed to authenticate token' });
-      }
+  let payload: string | jwt.JwtPayload;
+  try {
+    // Expiry is ignored: tokens issued before expiry was dropped still carry
+    // an exp claim, and users without a recovery code would otherwise lose
+    // their account when it passes.
+    payload = jwt.verify(token, process.env.JWT_SECRET!, {
+      algorithms: ['HS256'],
+      ignoreExpiration: true,
+    });
+  } catch {
+    res.status(403).json({ error: 'Failed to authenticate token' });
+    return;
+  }
 
-      req.jwt = decoded as JWTSignature;
+  // Spawn tokens are signed with the same secret but carry no user id.
+  const id = typeof payload === 'object' ? payload.id : undefined;
+  if (typeof id !== 'string' || !mongoose.isValidObjectId(id)) {
+    res.status(403).json({ error: 'Failed to authenticate token' });
+    return;
+  }
 
-      // Move to the next middleware or route handler
-      next();
-    },
-  );
+  // Login tokens don't expire, so a deleted account's token still verifies.
+  if (!(await User.exists({ _id: id }))) {
+    res.status(404).json({ error: 'User not found' });
+    return;
+  }
+
+  req.jwt = { id };
+  next();
 };

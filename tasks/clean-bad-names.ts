@@ -9,7 +9,6 @@
  * Run: npx ts-node tasks/clean-bad-names.ts [--apply]
  */
 import mongoose from 'mongoose';
-import dotenv from 'dotenv';
 import User from '../api/schemas/user';
 import Party from '../api/schemas/party';
 import { containsBadWords } from '../api/profanity';
@@ -17,7 +16,7 @@ import { containsBadWords } from '../api/profanity';
 const RENAMED_PARTY = 'Unnamed party';
 
 (async () => {
-  dotenv.config();
+  process.loadEnvFile();
   const apply = process.argv.includes('--apply');
   await mongoose.connect(process.env.DATABASE_URL!);
 

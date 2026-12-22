@@ -8,7 +8,8 @@ export type SpawnTokenPayload = {
   sub: string;
   type: 'spawn';
   nonce: string; // Random UUID linking this JWT to its single-use DB schedule row.
-  spawnAt: number;
+  nbf: number; // The spawn time, in seconds.
+  exp: number; // The end of the pop window, in seconds.
 };
 
 export type MongooseDocumentType<T> = mongoose.Document<unknown, {}, T> &
@@ -25,16 +26,6 @@ export type ResponseSchema = {
     count: number;
     updatedAt: Date;
     createdAt: Date;
-  };
-  config: {
-    spawnInterval: [number, number];
-    badge: {
-      color: string;
-      backgroundColor: string;
-    };
-  };
-  error: {
-    message: string;
   };
   party: {
     name: string;
@@ -53,9 +44,7 @@ export type HistoryBucket = 'day' | 'week' | 'month';
 
 export type HistoryNode = {
   date: Date;
-  pops: {
-    [key: string]: number;
-  };
+  pops: Record<string, number>;
 };
 
 export type HistoryResponse = {

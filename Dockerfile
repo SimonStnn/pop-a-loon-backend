@@ -1,20 +1,22 @@
-# Use an official Node.js runtime as the base image
-FROM node:21.1.0-slim
-
-# Set the working directory in the container to /app
+# Build stage: compile the TypeScript with the dev dependencies.
+FROM node:24-slim AS build
 WORKDIR /app
-
-# Copy the application code into the container
-COPY . .
-
-# Install the application dependencies
-RUN npm install
-
-# Build the application
+COPY package.json package-lock.json tsconfig.json ./
+RUN npm ci --ignore-scripts
+COPY api ./api
 RUN npm run build
 
-# Expose port 3000 for the application
-EXPOSE 3000
+# Runtime stage: only the compiled app and its runtime dependencies.
+FROM node:24-slim
+ENV NODE_ENV=production
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+COPY --from=build /app/dist ./dist
+COPY swagger.yaml ./
 
-# Define the command to run the application
-CMD ["npm", "start"]
+# Still runs as root: the .env file is mounted from the host and may only be
+# readable by root. Add `USER node` once that file is readable by uid 1000.
+EXPOSE 3000
+# Node itself as PID 1, so `docker stop` (SIGTERM) reaches the app.
+CMD ["node", "dist/api/index.js"]

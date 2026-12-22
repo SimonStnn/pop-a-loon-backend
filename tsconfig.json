@@ -2,14 +2,13 @@
   "compilerOptions": {
     "target": "ES2022",
     "module": "CommonJS",
+    "rootDir": ".",
     "outDir": "./dist",
     "forceConsistentCasingInFileNames": true,
     "strict": true,
     "esModuleInterop": true,
-    "paths": {
-      "@/*": [
-        "./api/*"
-      ],
-    },
+    "skipLibCheck": true
   },
+  // Only the app goes into dist. The scripts in tasks/ run with ts-node.
+  "include": ["api"]
 }

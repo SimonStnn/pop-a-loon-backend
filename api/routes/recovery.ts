@@ -1,7 +1,7 @@
 import express, { Request, Response } from 'express';
-import rateLimit from 'express-rate-limit';
 import { body, matchedData, validationResult } from 'express-validator';
 import User from '../schemas/user';
+import { limitRequests } from '../rate-limit';
 import {
   formatUser,
   generateToken,
@@ -10,21 +10,14 @@ import {
   isValidRecoveryCode,
 } from '../utils';
 
-const recoverLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 10,
-  message: { error: 'Too many requests' },
-});
-
 const router = express.Router();
 
-router.use('/recover', recoverLimiter);
 router.post(
   '/recover',
+  limitRequests(15 * 60 * 1000, 10, { perUser: false }),
   body('code').isString().trim().custom(isValidRecoveryCode),
   async (req: Request, res: Response) => {
-    const result = validationResult(req);
-    if (!result.isEmpty()) {
+    if (!validationResult(req).isEmpty()) {
       res.status(400).json({ error: 'Invalid recovery code' });
       return;
     }
@@ -38,7 +31,7 @@ router.post(
 
     res.json({
       token: generateToken(user.id),
-      ...formatUser(user, await getUserCount(user.id), { id: user.id }),
+      ...formatUser(user, await getUserCount(user.id), true),
     });
   },
 );

@@ -1,5 +1,4 @@
 import express, { Request, Response } from 'express';
-import rateLimit from 'express-rate-limit';
 import { body, param, matchedData, validationResult } from 'express-validator';
 import User, { UserDocument } from '../schemas/user';
 import Party, { PartyDocument } from '../schemas/party';
@@ -13,6 +12,7 @@ import {
   nameNotAllowedMessage,
   validation,
 } from '../utils';
+import { limitRequests } from '../rate-limit';
 import { containsBadWords } from '../profanity';
 
 // Party errors carry a `message` the popup shows as is. They never use 401 or
@@ -21,13 +21,12 @@ const sendError = (res: Response, status: number, message: string) => {
   res.status(status).json({ message });
 };
 
-// Invite codes are short, so limit how fast a player can try them.
-const joinLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 10,
-  message: { message: 'Too many attempts. Try again later.' },
-  keyGenerator: (req: Request) => req.jwt!.id,
-});
+// Invite codes are short, so limit how fast a player can try them. Renaming
+// and new codes are limited too, as each one is a database write.
+const partyLimiter = () =>
+  limitRequests(15 * 60 * 1000, 10, {
+    body: { message: 'Too many attempts. Try again later.' },
+  });
 
 const invalidNameMessage = 'A party name is 1 to 24 characters';
 
@@ -51,16 +50,30 @@ const findUser = async (req: Request, res: Response) => {
   return user;
 };
 
-const findParty = async (user: UserDocument) =>
-  user.partyId ? await Party.findById(user.partyId) : null;
+const findParty = async (user: UserDocument) => {
+  if (!user.partyId) return null;
+  const party = await Party.findById(user.partyId);
+  if (!party) {
+    // The party was deleted while this user joined it: let them out.
+    await User.updateOne(
+      { _id: user._id, partyId: user.partyId },
+      { $unset: { partyId: 1, partyJoinedAt: 1 } },
+    );
+    user.partyId = undefined;
+  }
+  return party;
+};
 
 /** Sends the error and returns false when the user may not join a party now. */
-const canJoinParty = (user: UserDocument, res: Response): boolean => {
+const canJoinParty = async (
+  user: UserDocument,
+  res: Response,
+): Promise<boolean> => {
   if (!user.username) {
     sendError(res, 400, 'Choose a username before joining a party');
     return false;
   }
-  if (user.partyId) {
+  if (await findParty(user)) {
     sendError(res, 409, 'You are already in a party');
     return false;
   }
@@ -87,7 +100,7 @@ const claimMembership = async (user: UserDocument, party: PartyDocument) =>
       $set: { partyId: party._id, partyJoinedAt: new Date() },
       $unset: { partyLeftAt: 1 },
     },
-    { new: true },
+    { returnDocument: 'after' },
   );
 
 /** Saves the party with a new invite code, retrying when the code is taken. */
@@ -114,7 +127,7 @@ router.get('/', async (req: Request, res: Response) => {
 
 router.post('/', nameValidation, async (req: Request, res: Response) => {
   const user = await findUser(req, res);
-  if (!user || !canJoinParty(user, res)) return;
+  if (!user || !(await canJoinParty(user, res))) return;
   const invalidName = nameError(req);
   if (invalidName) {
     sendError(res, 400, invalidName);
@@ -134,37 +147,42 @@ router.post('/', nameValidation, async (req: Request, res: Response) => {
   res.json({ party: await formatParty(party) });
 });
 
-router.put('/', nameValidation, async (req: Request, res: Response) => {
-  const user = await findUser(req, res);
-  if (!user) return;
-  const party = await findParty(user);
-  if (!party) {
-    sendError(res, 404, 'You are not in a party');
-    return;
-  }
-  if (!party.hostId.equals(user._id)) {
-    sendError(res, 409, 'Only the host can rename the party');
-    return;
-  }
-  const invalidName = nameError(req);
-  if (invalidName) {
-    sendError(res, 400, invalidName);
-    return;
-  }
+router.put(
+  '/',
+  partyLimiter(),
+  nameValidation,
+  async (req: Request, res: Response) => {
+    const user = await findUser(req, res);
+    if (!user) return;
+    const party = await findParty(user);
+    if (!party) {
+      sendError(res, 404, 'You are not in a party');
+      return;
+    }
+    if (!party.hostId.equals(user._id)) {
+      sendError(res, 409, 'Only the host can rename the party');
+      return;
+    }
+    const invalidName = nameError(req);
+    if (invalidName) {
+      sendError(res, 400, invalidName);
+      return;
+    }
 
-  party.name = (matchedData(req) as { name: string }).name;
-  await party.save();
+    party.name = (matchedData(req) as { name: string }).name;
+    await party.save();
 
-  res.json({ party: await formatParty(party) });
-});
+    res.json({ party: await formatParty(party) });
+  },
+);
 
-router.use('/join', joinLimiter);
 router.post(
   '/join',
+  partyLimiter(),
   body('code').isString().trim().toUpperCase(),
   async (req: Request, res: Response) => {
     const user = await findUser(req, res);
-    if (!user || !canJoinParty(user, res)) return;
+    if (!user || !(await canJoinParty(user, res))) return;
 
     const { code } = matchedData(req) as { code?: string };
     const party = /^LOON-[A-Z0-9]{4}$/.test(code ?? '')
@@ -175,26 +193,22 @@ router.post(
       return;
     }
 
-    const fullMessage = 'This party is full';
+    // Two players taking the last place at the same moment can make the
+    // party one bigger than the limit. That is rare and harmless.
     if (
       (await User.countDocuments({ partyId: party._id })) >= PARTY_MAX_MEMBERS
     ) {
-      sendError(res, 409, fullMessage);
+      sendError(res, 409, 'This party is full');
       return;
     }
     if (!(await claimMembership(user, party))) {
       sendError(res, 409, 'You are already in a party');
       return;
     }
-    // Two players may have taken the last place at once: undo this join.
-    if (
-      (await User.countDocuments({ partyId: party._id })) > PARTY_MAX_MEMBERS
-    ) {
-      await User.updateOne(
-        { _id: user._id, partyId: party._id },
-        { $unset: { partyId: 1, partyJoinedAt: 1 } },
-      );
-      sendError(res, 409, fullMessage);
+    // The last member may have left at the same moment, deleting the party.
+    if (!(await Party.exists({ _id: party._id }))) {
+      await findParty(user);
+      sendError(res, 404, 'No party found with that code');
       return;
     }
 
@@ -241,23 +255,27 @@ router.delete(
   },
 );
 
-router.post('/invite-code', async (req: Request, res: Response) => {
-  const user = await findUser(req, res);
-  if (!user) return;
-  const party = await findParty(user);
-  if (!party) {
-    sendError(res, 404, 'You are not in a party');
-    return;
-  }
-  if (!party.hostId.equals(user._id)) {
-    sendError(res, 409, 'Only the host can make a new invite code');
-    return;
-  }
+router.post(
+  '/invite-code',
+  partyLimiter(),
+  async (req: Request, res: Response) => {
+    const user = await findUser(req, res);
+    if (!user) return;
+    const party = await findParty(user);
+    if (!party) {
+      sendError(res, 404, 'You are not in a party');
+      return;
+    }
+    if (!party.hostId.equals(user._id)) {
+      sendError(res, 409, 'Only the host can make a new invite code');
+      return;
+    }
 
-  // The old code stops working once the new one is saved.
-  await saveWithNewCode(party);
+    // The old code stops working once the new one is saved.
+    await saveWithNewCode(party);
 
-  res.json({ party: await formatParty(party) });
-});
+    res.json({ party: await formatParty(party) });
+  },
+);
 
 export default router;
