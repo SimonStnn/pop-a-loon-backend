@@ -9,6 +9,7 @@ import LeaderboardRoutes from './leaderboard';
 import ConfigRoutes from './config';
 import StatisticsRoutes from './statistics';
 import SpawnTokenRoutes from './spawn-token';
+import PartyRoutes from './party';
 
 const ApiRoutes = express.Router();
 
@@ -21,5 +22,6 @@ ApiRoutes.use('/leaderboard', LeaderboardRoutes);
 ApiRoutes.use('/configuration', ConfigRoutes);
 ApiRoutes.use('/statistics', StatisticsRoutes);
 ApiRoutes.use('/configuration/spawn-token', SpawnTokenRoutes);
+ApiRoutes.use('/party', PartyRoutes);
 
 export default ApiRoutes;

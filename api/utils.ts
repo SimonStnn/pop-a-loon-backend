@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'crypto';
+import { createHash, randomBytes, randomInt } from 'crypto';
 import { Request, Response } from 'express';
 import NodeCache from 'node-cache';
 import jwt from 'jsonwebtoken';
@@ -24,6 +24,7 @@ import {
   SpawnTokenPayload,
 } from './const';
 import SpawnToken, { SpawnTokenDocument } from './schemas/spawn-token';
+import Party, { PartyDocument } from './schemas/party';
 
 type LeaderboardUser = MongooseDocumentType<{
   count: number;
@@ -55,19 +56,23 @@ export const validateEnv = () => {
   }
 };
 
+const dynamicExtensionSchemes = ['moz-extension://', 'safari-web-extension://'];
+
 export const testOrigin = (origin: string) => {
   return (
     origin === 'chrome-extension://pahcoancbdjmffpmfbnjablnabomdocp' ||
-    origin.startsWith('moz-extension://')
+    dynamicExtensionSchemes.some((scheme) => origin.startsWith(scheme))
   );
 };
 
 export const validation = {
-  username: (chain: ValidationChain) =>
+  username: (chain: ValidationChain, { allowEmpty = false } = {}) =>
     chain
       .optional()
       .isString()
       .trim()
+      // An empty username means "remove it", where that is allowed.
+      .if((value: string) => !allowEmpty || value !== '')
       .isLength({ min: 4, max: 20 })
       .matches(/^[a-zA-Z0-9_]+$/),
   objectId: (id: string) => mongoose.Types.ObjectId.isValid(id),
@@ -648,12 +653,45 @@ export const getSpawnInterval = (): { min: number; max: number } =>
 const randomBetween = (min: number, max: number) =>
   Math.floor(Math.random() * (max - min + 1)) + min;
 
+// A new user's first balloon spawns right away and stays poppable this long, so
+// the extension's welcome page can show it. Kept short because older clients
+// only retry a failed spawn (e.g. on a store page) once the token expires.
+const ONBOARDING_TOKEN_TTL_MS = 5 * 60 * 1000;
+// The second balloon comes sooner than usual, so a new user sees the game
+// continue while browsing. Not before 30 s: Chrome alarms cannot fire sooner,
+// so an earlier spawnAt would fire late and cut into the 30 s pop window.
+const SECOND_BALLOON_INTERVAL = { min: 30 * 1000, max: 90 * 1000 };
+
+/**
+ * How many pops the user has, capped at 2: enough to pick the onboarding
+ * schedule. Pops from before per-pop history count too.
+ */
+const getOnboardingPops = async (userId: string): Promise<number> => {
+  const pops = await CountHistory.find({
+    user: new mongoose.Types.ObjectId(userId),
+  })
+    .select('_id')
+    .limit(2)
+    .lean();
+  if (pops.length >= 2) return 2;
+
+  const hasLegacyPops = await Count.exists({
+    _id: new mongoose.Types.ObjectId(userId),
+    count: { $gt: 0 },
+  });
+  return hasLegacyPops ? 2 : pops.length;
+};
+
 /**
  * Returns the user's active spawn schedule, creating one if none exists or the
  * previous one expired.
  *
  * Idempotent: while a schedule is active, repeated calls return the same
  * token and spawn time, so a client cannot obtain extra balloons by polling.
+ *
+ * New users get an onboarding schedule: the first balloon spawns right away
+ * with a longer pop window, and the second comes sooner than usual. Each rule
+ * applies once per account, because the pop count only goes up.
  */
 export const getOrCreateSpawnSchedule = async (
   userId: string,
@@ -672,14 +710,26 @@ export const getOrCreateSpawnSchedule = async (
   if (schedule) return schedule;
 
   const balloon = await selectBalloonType();
-  const { min, max } = getSpawnInterval();
-  // The user's spawnRate slider can only slow things down; the route clamps it
-  // to [0.1, 1] so it can never be used to obtain balloons faster than the
-  // server's configured interval.
+  const pops = await getOnboardingPops(userId);
+  const interval = getSpawnInterval();
+  // The second balloon may come sooner, never later than the normal interval.
+  const { min, max } =
+    pops === 1
+      ? {
+          min: Math.min(SECOND_BALLOON_INTERVAL.min, interval.max),
+          max: Math.min(SECOND_BALLOON_INTERVAL.max, interval.max),
+        }
+      : interval;
+  // The first balloon spawns right away. Otherwise the user's spawnRate slider
+  // can only slow things down; the route clamps it to [0.1, 1] so it can never
+  // be used to obtain balloons faster than the server's configured interval.
   const spawnAt =
-    now +
-    randomBetween(Math.round(min / spawnRate), Math.round(max / spawnRate));
-  const expiresAt = spawnAt + SPAWN_TOKEN_TTL_MS;
+    pops === 0
+      ? now
+      : now +
+        randomBetween(Math.round(min / spawnRate), Math.round(max / spawnRate));
+  const expiresAt =
+    spawnAt + (pops === 0 ? ONBOARDING_TOKEN_TTL_MS : SPAWN_TOKEN_TTL_MS);
   const nonce = crypto.randomUUID();
 
   const payload: SpawnTokenPayload = {
@@ -809,4 +859,174 @@ export const isInSeason = (
   return start <= end
     ? current >= start && current <= end
     : current >= start || current <= end;
+};
+
+// ─── Party Utilities ──────────────────────────────────────────────────────
+
+// Configuration for every party; not stored per party.
+export const PARTY_MAX_MEMBERS = 6;
+// How long a player waits after leaving (or being removed) before they can
+// join or create another party.
+export const PARTY_REJOIN_WAIT_MS = 24 * 60 * 60 * 1000;
+// Seasons run from Monday 00:00 to the next Monday 00:00 in this time zone.
+// Still to decide between 'UTC' and 'Europe/Brussels'; any IANA name works.
+export const PARTY_SEASON_TIME_ZONE = 'UTC';
+
+const partyCodeAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+
+export const generatePartyCode = (): string => {
+  let code = 'LOON-';
+  for (let i = 0; i < 4; i++) {
+    code += partyCodeAlphabet[randomInt(partyCodeAlphabet.length)];
+  }
+  return code;
+};
+
+export const isDuplicateKeyError = (e: unknown): boolean =>
+  typeof e === 'object' &&
+  e !== null &&
+  (e as { code?: unknown }).code === 11000;
+
+// Milliseconds between the instant and the same wall-clock time in UTC.
+const timeZoneOffset = (instant: number, timeZone: string): number => {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: 'numeric',
+      second: 'numeric',
+    })
+      .formatToParts(new Date(instant))
+      .map((part) => [part.type, Number(part.value)]),
+  );
+  const wallClock = Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour,
+    parts.minute,
+    parts.second,
+  );
+  return wallClock - Math.floor(instant / 1000) * 1000;
+};
+
+// The instant at which the wall clock in the time zone shows `wallClock`
+// (a time expressed as if it were UTC).
+const zonedTimeToInstant = (wallClock: number, timeZone: string): number => {
+  const guess = wallClock - timeZoneOffset(wallClock, timeZone);
+  return wallClock - timeZoneOffset(guess, timeZone);
+};
+
+export const getPartySeason = (
+  now: Date = new Date(),
+): { start: Date; end: Date } => {
+  const timeZone = PARTY_SEASON_TIME_ZONE;
+  const wallNow = new Date(
+    now.getTime() + timeZoneOffset(now.getTime(), timeZone),
+  );
+  const daysSinceMonday = (wallNow.getUTCDay() + 6) % 7;
+  const monday = Date.UTC(
+    wallNow.getUTCFullYear(),
+    wallNow.getUTCMonth(),
+    wallNow.getUTCDate() - daysSinceMonday,
+  );
+  return {
+    start: new Date(zonedTimeToInstant(monday, timeZone)),
+    end: new Date(zonedTimeToInstant(monday + 7 * 86400000, timeZone)),
+  };
+};
+
+export const formatParty = async (
+  party: PartyDocument,
+): Promise<ResponseSchema['party']> => {
+  const season = getPartySeason();
+  const seasonStartId = new mongoose.Types.ObjectId(
+    Math.floor(season.start.getTime() / 1000).toString(16) + '0000000000000000',
+  );
+
+  const [members, counts] = await Promise.all([
+    User.find({ partyId: party._id })
+      .sort({ partyJoinedAt: 1 })
+      .select('username'),
+    // Pops count with their balloon's value, like the user's own count.
+    CountHistory.aggregate<{ _id: mongoose.Types.ObjectId; count: number }>([
+      { $match: { partyId: party._id, _id: { $gte: seasonStartId } } },
+      {
+        $group: {
+          _id: { user: '$user', type: '$type' },
+          pops: { $sum: 1 },
+        },
+      },
+      {
+        $lookup: {
+          from: balloonCollection,
+          localField: '_id.type',
+          foreignField: '_id',
+          as: 'balloon',
+        },
+      },
+      { $unwind: '$balloon' },
+      {
+        $group: {
+          _id: '$_id.user',
+          count: { $sum: { $multiply: ['$pops', '$balloon.value'] } },
+        },
+      },
+    ]).exec(),
+  ]);
+
+  const countByUser = new Map(
+    counts.map((entry) => [entry._id.toString(), entry.count]),
+  );
+
+  return {
+    name: party.name,
+    inviteCode: party.code,
+    hostId: party.hostId.toString(),
+    maxMembers: PARTY_MAX_MEMBERS,
+    seasonEndsAt: season.end.toISOString(),
+    seasonCount: counts.reduce((sum, entry) => sum + entry.count, 0),
+    members: members.map((member) => ({
+      id: member.id,
+      username: member.username ?? '',
+      seasonCount: countByUser.get(member.id) ?? 0,
+    })),
+  };
+};
+
+/**
+ * Takes the user out of the party: the member who joined first becomes host
+ * if the host left, and the party is deleted when nobody is left. Pops keep
+ * their partyId. Also call this after the user is deleted.
+ */
+export const leaveParty = async (
+  userId: string,
+  partyId: mongoose.Types.ObjectId,
+): Promise<void> => {
+  await User.updateOne(
+    { _id: userId, partyId },
+    {
+      $unset: { partyId: 1, partyJoinedAt: 1 },
+      $set: { partyLeftAt: new Date() },
+    },
+  );
+
+  const party = await Party.findById(partyId);
+  if (!party) return;
+
+  const firstMember = await User.findOne({ partyId }).sort({
+    partyJoinedAt: 1,
+  });
+  if (!firstMember) {
+    await Party.deleteOne({ _id: partyId });
+    return;
+  }
+  if (party.hostId.equals(userId)) {
+    party.hostId = firstMember._id;
+    await party.save();
+  }
 };

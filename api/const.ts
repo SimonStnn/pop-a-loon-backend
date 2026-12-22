@@ -36,6 +36,17 @@ export type ResponseSchema = {
   error: {
     message: string;
   };
+  party: {
+    name: string;
+    inviteCode: string;
+    hostId: string;
+    maxMembers: number;
+    seasonEndsAt: string;
+    // This season's score for the party, also from members who left since.
+    seasonCount: number;
+    // In the order they joined.
+    members: { id: string; username: string; seasonCount: number }[];
+  };
 };
 
 export type HistoryBucket = 'day' | 'week' | 'month';

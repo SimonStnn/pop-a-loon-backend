@@ -11,6 +11,8 @@ tags:
     description: User management
   - name: Config
   - name: Statistics
+  - name: Party
+    description: Invite-code groups with a weekly score
 
 paths:
   /api/user/new:
@@ -180,7 +182,7 @@ paths:
           required: false
           schema:
             type: string
-            description: The username of the user
+            description: The username of the user. Pass an empty value (`?username=`) to remove it.
         - in: query
           name: email
           required: false
@@ -202,6 +204,10 @@ paths:
           $ref: '#/components/responses/InternalServerError'
     delete:
       summary: Delete user
+      description: >
+        Also takes the user out of their party (the member who joined first
+        becomes host; an empty party is deleted). Their pops keep counting
+        for the party.
       tags: [User]
       security:
         - ApiKeyAuth: []
@@ -222,6 +228,9 @@ paths:
   /api/user/count/increment:
     post:
       summary: Increment the count of a user
+      description: >
+        When the user is in a party, the pop is stored with that party's id,
+        so it keeps counting for the party after the user leaves.
       tags: [User]
       security:
         - ApiKeyAuth: []
@@ -496,6 +505,140 @@ paths:
         500:
           $ref: '#/components/responses/InternalServerError'
 
+  /api/party:
+    get:
+      summary: Get the player's party
+      tags: [Party]
+      responses:
+        200:
+          $ref: '#/components/responses/PartyResponse'
+        401:
+          $ref: '#/components/responses/Unauthorized'
+        404:
+          $ref: '#/components/responses/PartyError'
+        500:
+          $ref: '#/components/responses/InternalServerError'
+    post:
+      summary: Create a party
+      description: >
+        The player becomes host. Refused when the player has no username, is
+        already in a party, or left a party less than 24 hours ago.
+      tags: [Party]
+      requestBody:
+        $ref: '#/components/requestBodies/PartyName'
+      responses:
+        200:
+          $ref: '#/components/responses/PartyResponse'
+        400:
+          $ref: '#/components/responses/PartyError'
+        401:
+          $ref: '#/components/responses/Unauthorized'
+        409:
+          $ref: '#/components/responses/PartyError'
+        500:
+          $ref: '#/components/responses/InternalServerError'
+    put:
+      summary: Rename the party (host only)
+      tags: [Party]
+      requestBody:
+        $ref: '#/components/requestBodies/PartyName'
+      responses:
+        200:
+          $ref: '#/components/responses/PartyResponse'
+        400:
+          $ref: '#/components/responses/PartyError'
+        401:
+          $ref: '#/components/responses/Unauthorized'
+        404:
+          $ref: '#/components/responses/PartyError'
+        409:
+          $ref: '#/components/responses/PartyError'
+        500:
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/party/join:
+    post:
+      summary: Join a party with its invite code
+      description: >
+        Refused when the player has no username, is already in a party, left a
+        party less than 24 hours ago, or the party is full. Rate limited per
+        player so codes cannot be guessed.
+      tags: [Party]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code:
+                  type: string
+                  description: The invite code; case is ignored
+                  example: 'LOON-7K3Q'
+              required:
+                - code
+      responses:
+        200:
+          $ref: '#/components/responses/PartyResponse'
+        400:
+          $ref: '#/components/responses/PartyError'
+        401:
+          $ref: '#/components/responses/Unauthorized'
+        404:
+          $ref: '#/components/responses/PartyError'
+        409:
+          $ref: '#/components/responses/PartyError'
+        429:
+          $ref: '#/components/responses/PartyError'
+        500:
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/party/member/{id}:
+    delete:
+      summary: Remove a member, or leave the party
+      description: >
+        The host can remove any member. Any member can remove themselves to
+        leave, which answers `{ party: null }`. When the host leaves, the member
+        who joined first becomes host; when the last member leaves, the party
+        is deleted. The removed player waits 24 hours before joining or
+        creating another party. Their pops keep counting for the party.
+      tags: [Party]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the member to remove
+          schema:
+            type: string
+      responses:
+        200:
+          $ref: '#/components/responses/PartyResponse'
+        401:
+          $ref: '#/components/responses/Unauthorized'
+        404:
+          $ref: '#/components/responses/PartyError'
+        409:
+          $ref: '#/components/responses/PartyError'
+        500:
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/party/invite-code:
+    post:
+      summary: Make a new invite code (host only)
+      description: The old code stops working.
+      tags: [Party]
+      responses:
+        200:
+          $ref: '#/components/responses/PartyResponse'
+        401:
+          $ref: '#/components/responses/Unauthorized'
+        404:
+          $ref: '#/components/responses/PartyError'
+        409:
+          $ref: '#/components/responses/PartyError'
+        500:
+          $ref: '#/components/responses/InternalServerError'
+
 components:
   parameters:
     id:
@@ -554,6 +697,49 @@ components:
             $ref: '#/components/schemas/Error'
           example:
             error: 'Internal server error'
+    PartyResponse:
+      description: >
+        The player's party, or `null` when the player is not in a party
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              party:
+                oneOf:
+                  - $ref: '#/components/schemas/Party'
+                  - type: 'null'
+            required:
+              - party
+    PartyError:
+      description: >
+        A party error with a message the extension shows as is. 400 invalid
+        name or no username, 404 unknown invite code, not in a party or member
+        not found, 409 party full, already in a party, the 24 hour wait or host
+        only, 429 too many join attempts. Party errors never use 403, which the
+        extension treats as an expired session.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/PartyError'
+          example:
+            message: 'You can join a new party in 5 hours'
+
+  requestBodies:
+    PartyName:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              name:
+                type: string
+                description: 1 to 24 characters after trimming
+                minLength: 1
+                maxLength: 24
+            required:
+              - name
 
   schemas:
     Config:
@@ -668,6 +854,60 @@ components:
           description: The error message
       required:
         - 'error'
+
+    Party:
+      type: object
+      properties:
+        name:
+          type: string
+        inviteCode:
+          type: string
+          example: 'LOON-7K3Q'
+        hostId:
+          type: string
+        maxMembers:
+          type: integer
+          description: The same for every party (configuration)
+        seasonEndsAt:
+          type: string
+          format: date-time
+          description: >
+            The next Monday 00:00; seasons run Monday to Monday. Time zone set
+            by PARTY_SEASON_TIME_ZONE in api/utils.ts.
+        seasonCount:
+          type: integer
+          description: >
+            This season's pops made in the party, weighted by balloon value
+            like the user's count, also from members who left since
+        members:
+          type: array
+          description: In the order they joined
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              username:
+                type: string
+              seasonCount:
+                type: integer
+                description: This member's pops for the party this season
+            required: [id, username, seasonCount]
+      required:
+        - name
+        - inviteCode
+        - hostId
+        - maxMembers
+        - seasonEndsAt
+        - seasonCount
+        - members
+    PartyError:
+      type: object
+      properties:
+        message:
+          type: string
+      required:
+        - message
 
   securitySchemes:
     ApiKeyAuth:
