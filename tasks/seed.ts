@@ -5,7 +5,6 @@
  * Run: npx ts-node tasks/seed.ts
  */
 import mongoose from 'mongoose';
-import dotenv from 'dotenv';
 import Balloon from '../api/schemas/balloon';
 import User from '../api/schemas/user';
 
@@ -31,7 +30,7 @@ const balloonConfigs = [
 ];
 
 (async () => {
-  dotenv.config();
+  process.loadEnvFile();
   await mongoose.connect(process.env.DATABASE_URL!);
 
   for (const config of balloonConfigs) {

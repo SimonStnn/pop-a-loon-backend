@@ -1,6 +1,6 @@
+# The Dockerfile copies only what it needs; keep the build context small.
 node_modules/
 dist/
 .git/
 .env
 .env.*
-!.env.template

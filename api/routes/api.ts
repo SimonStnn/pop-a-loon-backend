@@ -19,9 +19,12 @@ ApiRoutes.use('/status', StatusRoutes);
 ApiRoutes.use('/user', UserRoutes);
 ApiRoutes.use('/auth', RecoveryRoutes);
 ApiRoutes.use('/leaderboard', LeaderboardRoutes);
+ApiRoutes.use('/configuration/spawn-token', SpawnTokenRoutes);
 ApiRoutes.use('/configuration', ConfigRoutes);
 ApiRoutes.use('/statistics', StatisticsRoutes);
-ApiRoutes.use('/configuration/spawn-token', SpawnTokenRoutes);
 ApiRoutes.use('/party', PartyRoutes);
+ApiRoutes.use((req, res) => {
+  res.status(404).json({ error: 'Not found' });
+});
 
 export default ApiRoutes;

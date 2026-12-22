@@ -18,7 +18,7 @@ export type SpawnToken = {
   expiresAt: Date;
 };
 
-export const schema = new mongoose.Schema<SpawnToken>({
+const schema = new mongoose.Schema<SpawnToken>({
   userId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',
