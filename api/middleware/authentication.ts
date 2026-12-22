@@ -18,15 +18,24 @@ export default (req: Request, res: Response, next: NextFunction) => {
     return res.status(401).json({ error: 'Unauthorized' });
   }
 
-  // Verify JWT token
-  jwt.verify(token, process.env.JWT_SECRET!, (err, decoded) => {
-    if (err) {
-      return res.status(403).json({ message: 'Failed to authenticate token' });
-    }
+  // Verify JWT token. Expiry is ignored: tokens issued before expiry was
+  // dropped still carry an exp claim, and users without a recovery code
+  // would otherwise lose their account when it passes.
+  jwt.verify(
+    token,
+    process.env.JWT_SECRET!,
+    { algorithms: ['HS256'], ignoreExpiration: true },
+    (err, decoded) => {
+      if (err) {
+        return res
+          .status(403)
+          .json({ message: 'Failed to authenticate token' });
+      }
 
-    req.jwt = decoded as JWTSignature;
+      req.jwt = decoded as JWTSignature;
 
-    // Move to the next middleware or route handler
-    next();
-  });
+      // Move to the next middleware or route handler
+      next();
+    },
+  );
 };
