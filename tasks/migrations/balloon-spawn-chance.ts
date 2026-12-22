@@ -40,7 +40,7 @@ const balloonConfigs = [
           ...(config.season ? { season: config.season } : {}),
         },
       },
-      { new: true },
+      { returnDocument: 'after' },
     );
     console.log(
       balloon

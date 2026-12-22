@@ -43,7 +43,7 @@ const balloonConfigs = [
           ...(config.season ? { season: config.season } : {}),
         },
       },
-      { new: true, upsert: true },
+      { returnDocument: 'after', upsert: true },
     );
     console.log(
       `Balloon ${balloon.name} → value=${balloon.value} spawn_chance=${balloon.spawn_chance}${balloon.season ? ' season=' + JSON.stringify(balloon.season) : ''}`,
@@ -54,7 +54,7 @@ const balloonConfigs = [
   const user = await User.findOneAndUpdate(
     { username: 'dev' },
     { $set: { username: 'dev' } },
-    { new: true, upsert: true },
+    { returnDocument: 'after', upsert: true },
   );
   console.log(`User ${user.username} → id=${user._id}`);
 

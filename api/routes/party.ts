@@ -100,7 +100,7 @@ const claimMembership = async (user: UserDocument, party: PartyDocument) =>
       $set: { partyId: party._id, partyJoinedAt: new Date() },
       $unset: { partyLeftAt: 1 },
     },
-    { new: true },
+    { returnDocument: 'after' },
   );
 
 /** Saves the party with a new invite code, retrying when the code is taken. */

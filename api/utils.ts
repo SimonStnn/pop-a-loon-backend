@@ -628,7 +628,7 @@ export const consumeSpawnToken = async (
     throw new HttpError(400, 'Spawn token already used or expired');
   }
 
-  return result.balloon as unknown as mongoose.Types.ObjectId;
+  return result.balloon;
 };
 
 const selectBalloonType = async (now: Date = new Date()) => {

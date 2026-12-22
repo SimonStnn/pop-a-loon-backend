@@ -44,10 +44,8 @@ const schema = new mongoose.Schema({
 });
 export type UserDocument = MongooseDocumentType<User>;
 
-schema.pre('save', function (next) {
-  const now = new Date();
-  this.updatedAt = now;
-  next();
+schema.pre('save', function () {
+  this.updatedAt = new Date();
 });
 
 const model = mongoose.model<User>(name, schema);

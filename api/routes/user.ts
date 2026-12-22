@@ -153,7 +153,7 @@ router.put(
     const user = await User.findByIdAndUpdate(
       id,
       { ...update, updatedAt: new Date() },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!user) {
       res.status(404).json({ error: 'User not found' });

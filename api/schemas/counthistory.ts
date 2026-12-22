@@ -3,8 +3,8 @@ import mongoose from 'mongoose';
 export const name = 'counthistories';
 
 export type CountHistory = {
-  user: mongoose.Schema.Types.ObjectId;
-  type: mongoose.Schema.Types.ObjectId;
+  user: mongoose.Types.ObjectId;
+  type: mongoose.Types.ObjectId;
   // The party the user was in when they made this pop, so the pop keeps
   // counting for that party after they leave or delete their account.
   partyId?: mongoose.Types.ObjectId;
