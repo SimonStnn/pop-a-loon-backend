@@ -45,6 +45,7 @@
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^8.2.1",
     "node-cache": "^5.1.2",
+    "obscenity": "^0.4.6",
     "swagger-jsdoc": "^6.2.8",
     "swagger-ui-express": "^5.0.0",
     "winston": "^3.13.0"

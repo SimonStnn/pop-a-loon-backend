@@ -57,7 +57,9 @@ router.post(
   async (req: Request, res: Response) => {
     const result = validationResult(req);
     if (!result.isEmpty()) {
-      res.status(400).json({ error: result.array() });
+      const errors = result.array();
+      // `message` is what the extension shows to the player.
+      res.status(400).json({ message: errors[0].msg, error: errors });
       return;
     }
     const { username, email } = matchedData(req);
@@ -164,7 +166,9 @@ router.put(
   async (req: Request, res: Response) => {
     const result = validationResult(req);
     if (!result.isEmpty()) {
-      res.status(400).json({ error: result.array() });
+      const errors = result.array();
+      // `message` is what the extension shows to the player.
+      res.status(400).json({ message: errors[0].msg, error: errors });
       return;
     }
     const id = req.jwt!.id;
