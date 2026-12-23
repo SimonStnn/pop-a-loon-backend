@@ -809,6 +809,52 @@ paths:
         500:
           $ref: '#/components/responses/InternalServerError'
 
+  /api/party/leaderboard:
+    get:
+      summary: This season's party league
+      description: >
+        The best parties this season (Monday 00:00 UTC to the next Monday) and
+        the player's own party with its rank. Parties without pops this season
+        are not listed; the player's own party is always given, with rank just
+        after the listed parties when it has no pops yet. Cached for a minute.
+      tags: [Party]
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 10
+            default: 10
+      responses:
+        200:
+          description: The party league
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  topParties:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PartyRanking'
+                  ownParty:
+                    oneOf:
+                      - $ref: '#/components/schemas/PartyRanking'
+                      - type: 'null'
+                required: [topParties, ownParty]
+        400:
+          $ref: '#/components/responses/PartyError'
+        401:
+          $ref: '#/components/responses/Unauthorized'
+        403:
+          $ref: '#/components/responses/Forbidden'
+        429:
+          $ref: '#/components/responses/TooManyRequests'
+        500:
+          $ref: '#/components/responses/InternalServerError'
+
   /api/party/invite-code:
     post:
       summary: Make a new invite code (host only)
@@ -1118,6 +1164,13 @@ components:
           description: >
             This season's pops made in the party, weighted by balloon value
             like the user's count, also from members who left since
+        seasonGoal:
+          type: integer
+          description: >
+            This season's goal in the same points as seasonCount (pops
+            weighted by balloon value): a fixed number per member times the
+            current number of members. It follows the member count, so a
+            member joining or leaving can change whether the goal is reached
         members:
           type: array
           description: In the order they joined
@@ -1132,6 +1185,16 @@ components:
                 type: integer
                 description: This member's pops for the party this season
             required: [id, username, seasonCount]
+        feed:
+          type: array
+          description: >
+            This season's news, newest first, at most 10. Derived from pops
+            and members, not stored. `rarePop` is a pop of one of the rarest
+            balloons. `goalReached` follows the current goal, so it can appear
+            or go away when the member count changes. Players without a
+            username are left out.
+          items:
+            $ref: '#/components/schemas/PartyFeedItem'
       required:
         - name
         - inviteCode
@@ -1139,7 +1202,41 @@ components:
         - maxMembers
         - seasonEndsAt
         - seasonCount
+        - seasonGoal
         - members
+        - feed
+    PartyFeedItem:
+      type: object
+      properties:
+        type:
+          type: string
+          enum: [joined, rarePop, goalReached]
+        at:
+          type: string
+          format: date-time
+        username:
+          type: string
+          description: For `joined` and `rarePop`
+        balloon:
+          type: string
+          description: The balloon name, for `rarePop`
+          example: 'gold'
+      required: [type, at]
+    PartyRanking:
+      type: object
+      description: A party on the weekly league. Only public fields.
+      properties:
+        rank:
+          type: integer
+          description: Unique; ties keep the order the parties were made in
+        name:
+          type: string
+        memberCount:
+          type: integer
+        seasonCount:
+          type: integer
+          description: This season's pops, weighted by balloon value
+      required: [rank, name, memberCount, seasonCount]
     PartyError:
       type: object
       properties:
