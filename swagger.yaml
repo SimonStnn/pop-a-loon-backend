@@ -851,7 +851,7 @@ paths:
         403:
           $ref: '#/components/responses/Forbidden'
         429:
-          $ref: '#/components/responses/PartyTooManyRequests'
+          $ref: '#/components/responses/TooManyRequests'
         500:
           $ref: '#/components/responses/InternalServerError'
 
@@ -1167,8 +1167,10 @@ components:
         seasonGoal:
           type: integer
           description: >
-            This season's goal: a fixed number of pops per member times the
-            number of members
+            This season's goal in the same points as seasonCount (pops
+            weighted by balloon value): a fixed number per member times the
+            current number of members. It follows the member count, so a
+            member joining or leaving can change whether the goal is reached
         members:
           type: array
           description: In the order they joined
@@ -1188,7 +1190,9 @@ components:
           description: >
             This season's news, newest first, at most 10. Derived from pops
             and members, not stored. `rarePop` is a pop of one of the rarest
-            balloons.
+            balloons. `goalReached` follows the current goal, so it can appear
+            or go away when the member count changes. Players without a
+            username are left out.
           items:
             $ref: '#/components/schemas/PartyFeedItem'
       required:

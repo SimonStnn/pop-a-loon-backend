@@ -794,7 +794,11 @@ const buildPartyFeed = async (
   const items: PartyFeedItem[] = [
     ...members
       .filter(
-        (member) => member.partyJoinedAt && member.partyJoinedAt >= seasonStart,
+        // Players without a username have nobody to name, as for pops.
+        (member) =>
+          member.username &&
+          member.partyJoinedAt &&
+          member.partyJoinedAt >= seasonStart,
       )
       .map(
         (member): PartyFeedItem => ({
