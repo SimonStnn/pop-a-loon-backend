@@ -9,6 +9,7 @@ import User, {
 import Count, { name as countCollection } from './schemas/count';
 import Balloon, {
   name as balloonCollection,
+  type Balloon as BalloonFields,
   type Season,
 } from './schemas/balloon';
 import CountHistory from './schemas/counthistory';
@@ -23,6 +24,7 @@ import {
 import SpawnToken, { SpawnTokenDocument } from './schemas/spawn-token';
 import Party, { PartyDocument } from './schemas/party';
 import { HttpError } from './middleware/error_handler';
+import logger from './logger';
 import { containsBadWords } from './profanity';
 
 // ─── Cache ────────────────────────────────────────────────────────────────
@@ -631,28 +633,57 @@ export const consumeSpawnToken = async (
   return result.balloon;
 };
 
-const selectBalloonType = async (now: Date = new Date()) => {
-  const balloons = await Balloon.find({}).lean();
-  if (balloons.length === 0) {
-    throw new HttpError(503, 'No balloon types are set up');
-  }
-  const eligible = balloons.filter(
-    (b) => !b.season || isInSeason(b.season, now),
-  );
+const DEFAULT_BALLOON = 'default';
 
-  if (eligible.length === 0) {
-    // Fall back to all balloons if none are in season
-    return balloons[Math.floor(Math.random() * balloons.length)];
+/** Whether the balloon can be drawn now. Throws when its data is invalid. */
+const canSpawn = (
+  { spawn_chance, season }: BalloonFields,
+  now: Date,
+): boolean => {
+  // `lean()` skips the schema, so the chance can be missing or not a number.
+  if (!Number.isFinite(spawn_chance) || spawn_chance < 0) {
+    throw new Error(`invalid spawn_chance ${JSON.stringify(spawn_chance)}`);
   }
+  return !season || isInSeason(season, now);
+};
+
+/**
+ * Draws a balloon by spawn chance from those in season. Balloons with invalid
+ * data are skipped and logged. When nothing can be drawn it is always the
+ * default balloon, never a special one.
+ */
+export const drawBalloon = <T extends BalloonFields>(
+  balloons: T[],
+  now: Date = new Date(),
+): T => {
+  const eligible = balloons.filter((balloon) => {
+    try {
+      return canSpawn(balloon, now);
+    } catch (e) {
+      logger.error(
+        `Balloon "${balloon.name}" skipped: ${(e as Error).message}`,
+      );
+      return false;
+    }
+  });
 
   const totalWeight = eligible.reduce((sum, b) => sum + b.spawn_chance, 0);
   let random = Math.random() * totalWeight;
   for (const balloon of eligible) {
     random -= balloon.spawn_chance;
-    if (random <= 0) return balloon;
+    if (random < 0) return balloon;
   }
-  return eligible[eligible.length - 1];
+
+  const fallback = balloons.find((b) => b.name === DEFAULT_BALLOON);
+  if (!fallback) {
+    logger.error('No balloon could be drawn and there is no default balloon');
+    throw new HttpError(503, 'No balloon types are set up');
+  }
+  logger.error('No balloon could be drawn: using the default balloon');
+  return fallback;
 };
+
+const selectBalloonType = async () => drawBalloon(await Balloon.find().lean());
 
 const isInSeason = (season: Season, date: Date): boolean => {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -665,6 +696,9 @@ const isInSeason = (season: Season, date: Date): boolean => {
   const current = month * 100 + day;
   const start = season.start.month * 100 + season.start.day;
   const end = season.end.month * 100 + season.end.day;
+  if (!Number.isFinite(start) || !Number.isFinite(end)) {
+    throw new Error('start and end need a month and a day');
+  }
 
   return start <= end
     ? current >= start && current <= end
