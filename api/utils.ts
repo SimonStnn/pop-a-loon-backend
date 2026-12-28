@@ -944,7 +944,9 @@ export const fetchPartyLeaderboard = async (
 
   let own: RankedParty | null = null;
   if (ownParty) {
-    const ranked = ranking.find((entry) => entry.id === ownParty.id);
+    const ranked = ranking.find(
+      (entry) => entry.id === ownParty._id.toString(),
+    );
     own = ranked
       ? strip(ranked)
       : {
