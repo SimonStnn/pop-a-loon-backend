@@ -1,10 +1,17 @@
 import express, { Request, Response } from 'express';
-import { body, param, matchedData, validationResult } from 'express-validator';
+import {
+  body,
+  param,
+  query,
+  matchedData,
+  validationResult,
+} from 'express-validator';
 import User, { UserDocument } from '../schemas/user';
 import Party, { PartyDocument } from '../schemas/party';
 import {
   PARTY_MAX_MEMBERS,
   PARTY_REJOIN_WAIT_MS,
+  fetchPartyLeaderboard,
   formatParty,
   generatePartyCode,
   isDuplicateKeyError,
@@ -124,6 +131,22 @@ router.get('/', async (req: Request, res: Response) => {
   const party = await findParty(user);
   res.json({ party: party ? await formatParty(party) : null });
 });
+
+router.get(
+  '/leaderboard',
+  limitRequests(60 * 1000, 30),
+  query('limit').optional().isInt({ min: 1, max: 10 }),
+  async (req: Request, res: Response) => {
+    if (!validationResult(req).isEmpty()) {
+      return sendError(res, 400, 'Invalid query parameters');
+    }
+    const user = await findUser(req, res);
+    if (!user) return;
+
+    const limit = Number(matchedData(req).limit) || 10;
+    res.json(await fetchPartyLeaderboard(limit, await findParty(user)));
+  },
+);
 
 router.post('/', nameValidation, async (req: Request, res: Response) => {
   const user = await findUser(req, res);

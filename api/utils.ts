@@ -9,6 +9,7 @@ import User, {
 import Count, { name as countCollection } from './schemas/count';
 import Balloon, {
   name as balloonCollection,
+  type Balloon as BalloonFields,
   type Season,
 } from './schemas/balloon';
 import CountHistory from './schemas/counthistory';
@@ -23,6 +24,7 @@ import {
 import SpawnToken, { SpawnTokenDocument } from './schemas/spawn-token';
 import Party, { PartyDocument } from './schemas/party';
 import { HttpError } from './middleware/error_handler';
+import logger from './logger';
 import { containsBadWords } from './profanity';
 
 // ─── Cache ────────────────────────────────────────────────────────────────
@@ -631,28 +633,57 @@ export const consumeSpawnToken = async (
   return result.balloon;
 };
 
-const selectBalloonType = async (now: Date = new Date()) => {
-  const balloons = await Balloon.find({}).lean();
-  if (balloons.length === 0) {
-    throw new HttpError(503, 'No balloon types are set up');
-  }
-  const eligible = balloons.filter(
-    (b) => !b.season || isInSeason(b.season, now),
-  );
+const DEFAULT_BALLOON = 'default';
 
-  if (eligible.length === 0) {
-    // Fall back to all balloons if none are in season
-    return balloons[Math.floor(Math.random() * balloons.length)];
+/** Whether the balloon can be drawn now. Throws when its data is invalid. */
+const canSpawn = (
+  { spawn_chance, season }: BalloonFields,
+  now: Date,
+): boolean => {
+  // `lean()` skips the schema, so the chance can be missing or not a number.
+  if (!Number.isFinite(spawn_chance) || spawn_chance < 0) {
+    throw new Error(`invalid spawn_chance ${JSON.stringify(spawn_chance)}`);
   }
+  return !season || isInSeason(season, now);
+};
+
+/**
+ * Draws a balloon by spawn chance from those in season. Balloons with invalid
+ * data are skipped and logged. When nothing can be drawn it is always the
+ * default balloon, never a special one.
+ */
+export const drawBalloon = <T extends BalloonFields>(
+  balloons: T[],
+  now: Date = new Date(),
+): T => {
+  const eligible = balloons.filter((balloon) => {
+    try {
+      return canSpawn(balloon, now);
+    } catch (e) {
+      logger.error(
+        `Balloon "${balloon.name}" skipped: ${(e as Error).message}`,
+      );
+      return false;
+    }
+  });
 
   const totalWeight = eligible.reduce((sum, b) => sum + b.spawn_chance, 0);
   let random = Math.random() * totalWeight;
   for (const balloon of eligible) {
     random -= balloon.spawn_chance;
-    if (random <= 0) return balloon;
+    if (random < 0) return balloon;
   }
-  return eligible[eligible.length - 1];
+
+  const fallback = balloons.find((b) => b.name === DEFAULT_BALLOON);
+  if (!fallback) {
+    logger.error('No balloon could be drawn and there is no default balloon');
+    throw new HttpError(503, 'No balloon types are set up');
+  }
+  logger.error('No balloon could be drawn: using the default balloon');
+  return fallback;
 };
+
+const selectBalloonType = async () => drawBalloon(await Balloon.find().lean());
 
 const isInSeason = (season: Season, date: Date): boolean => {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -665,6 +696,9 @@ const isInSeason = (season: Season, date: Date): boolean => {
   const current = month * 100 + day;
   const start = season.start.month * 100 + season.start.day;
   const end = season.end.month * 100 + season.end.day;
+  if (!Number.isFinite(start) || !Number.isFinite(end)) {
+    throw new Error('start and end need a month and a day');
+  }
 
   return start <= end
     ? current >= start && current <= end
@@ -678,6 +712,11 @@ export const PARTY_MAX_MEMBERS = 6;
 // How long a player waits after leaving (or being removed) before they can
 // join or create another party.
 export const PARTY_REJOIN_WAIT_MS = 24 * 60 * 60 * 1000;
+// The weekly goal grows with the party: this many pops per member.
+export const PARTY_GOAL_PER_MEMBER = 150;
+// Balloons this rare or rarer show up in the party feed (gold and disco).
+export const PARTY_FEED_RARE_SPAWN_CHANCE = 0.05;
+const PARTY_FEED_LENGTH = 10;
 
 // The extension only accepts codes of exactly 4 characters from this alphabet.
 const partyCodeAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -708,6 +747,121 @@ const getPartySeason = (now = new Date()): { start: Date; end: Date } => {
   return { start, end: new Date(start.getTime() + 7 * 86400000) };
 };
 
+type PartyFeedItem = ResponseSchema['party']['feed'][number];
+
+/** When the season's running total first reached `goal`, if it did. */
+const findGoalReachedAt = async (
+  partyId: mongoose.Types.ObjectId,
+  seasonStart: Date,
+  goal: number,
+  valueByType: Map<string, number>,
+): Promise<Date | null> => {
+  let total = 0;
+  const pops = CountHistory.find({
+    partyId,
+    ...dateRangeMatch(seasonStart),
+  })
+    .sort({ _id: 1 })
+    .select('type')
+    .lean()
+    .cursor();
+  for await (const pop of pops) {
+    total += valueByType.get(pop.type.toString()) ?? 0;
+    if (total >= goal) {
+      await pops.close();
+      return pop._id.getTimestamp();
+    }
+  }
+  return null;
+};
+
+/**
+ * This season's news, newest first: who joined, rare balloons popped and
+ * when the goal was reached. Derived from pops and members; nothing stored.
+ */
+const buildPartyFeed = async (
+  partyId: mongoose.Types.ObjectId,
+  seasonStart: Date,
+  members: { username?: string; partyJoinedAt?: Date }[],
+  goal: number,
+  seasonCount: number,
+): Promise<PartyFeedItem[]> => {
+  const balloons = await Balloon.find()
+    .select('name value spawn_chance')
+    .lean();
+  const rare = balloons.filter(
+    (balloon) => balloon.spawn_chance <= PARTY_FEED_RARE_SPAWN_CHANCE,
+  );
+  const nameByType = new Map(rare.map((b) => [b._id.toString(), b.name]));
+
+  const [rarePops, goalReachedAt] = await Promise.all([
+    rare.length === 0
+      ? []
+      : CountHistory.find({
+          partyId,
+          ...dateRangeMatch(seasonStart),
+          type: { $in: rare.map((balloon) => balloon._id) },
+        })
+          .sort({ _id: -1 })
+          .limit(PARTY_FEED_LENGTH)
+          .select('user type')
+          .lean(),
+    goal > 0 && seasonCount >= goal
+      ? findGoalReachedAt(
+          partyId,
+          seasonStart,
+          goal,
+          new Map(balloons.map((b) => [b._id.toString(), b.value])),
+        )
+      : null,
+  ]);
+
+  const popUsers = await User.find({
+    _id: { $in: rarePops.map((pop) => pop.user) },
+  })
+    .select('username')
+    .lean();
+  const usernameById = new Map(
+    popUsers.map((user) => [user._id.toString(), user.username ?? '']),
+  );
+
+  const items: PartyFeedItem[] = [
+    ...members
+      .filter(
+        // Players without a username have nobody to name, as for pops.
+        (member) =>
+          member.username &&
+          member.partyJoinedAt &&
+          member.partyJoinedAt >= seasonStart,
+      )
+      .map(
+        (member): PartyFeedItem => ({
+          type: 'joined',
+          username: member.username ?? '',
+          at: member.partyJoinedAt!.toISOString(),
+        }),
+      ),
+    // Pops of deleted users stay, but have nobody to name.
+    ...rarePops
+      .filter((pop) => usernameById.get(pop.user.toString()))
+      .map(
+        (pop): PartyFeedItem => ({
+          type: 'rarePop',
+          username: usernameById.get(pop.user.toString())!,
+          balloon: nameByType.get(pop.type.toString())!,
+          at: pop._id.getTimestamp().toISOString(),
+        }),
+      ),
+    ...(goalReachedAt
+      ? [{ type: 'goalReached', at: goalReachedAt.toISOString() } as const]
+      : []),
+  ];
+
+  return items
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .slice(0, PARTY_FEED_LENGTH);
+};
+
 export const formatParty = async (
   party: PartyDocument,
 ): Promise<ResponseSchema['party']> => {
@@ -716,7 +870,7 @@ export const formatParty = async (
   const [members, counts] = await Promise.all([
     User.find({ partyId: party._id })
       .sort({ partyJoinedAt: 1 })
-      .select('username'),
+      .select('username partyJoinedAt'),
     // Pops count with their balloon's value, like the user's own count.
     CountHistory.aggregate<{ _id: mongoose.Types.ObjectId; count: number }>([
       { $match: { partyId: party._id, ...dateRangeMatch(season.start) } },
@@ -727,6 +881,8 @@ export const formatParty = async (
   const countByUser = new Map(
     counts.map((entry) => [entry._id.toString(), entry.count]),
   );
+  const seasonCount = counts.reduce((sum, entry) => sum + entry.count, 0);
+  const seasonGoal = members.length * PARTY_GOAL_PER_MEMBER;
 
   return {
     name: party.name,
@@ -734,13 +890,109 @@ export const formatParty = async (
     hostId: party.hostId.toString(),
     maxMembers: PARTY_MAX_MEMBERS,
     seasonEndsAt: season.end.toISOString(),
-    seasonCount: counts.reduce((sum, entry) => sum + entry.count, 0),
+    seasonCount,
+    seasonGoal,
     members: members.map((member) => ({
       id: member.id,
       username: member.username ?? '',
       seasonCount: countByUser.get(member.id) ?? 0,
     })),
+    feed: await buildPartyFeed(
+      party._id,
+      season.start,
+      members,
+      seasonGoal,
+      seasonCount,
+    ),
   };
+};
+
+export type RankedParty = ResponseSchema['partyRanking'];
+
+/**
+ * Every party with pops this season, best first. Ties keep the order the
+ * parties were made in, so every rank is unique. Cached for a minute.
+ */
+const fetchPartyRanking = (): Promise<(RankedParty & { id: string })[]> => {
+  const season = getPartySeason();
+  return remember(
+    `party-ranking-${season.start.getTime()}`,
+    60 * 1000,
+    async () => {
+      const ranking = await CountHistory.aggregate<{
+        _id: mongoose.Types.ObjectId;
+        count: number;
+        party: { name: string };
+      }>([
+        {
+          $match: {
+            partyId: { $exists: true },
+            ...dateRangeMatch(season.start),
+          },
+        },
+        ...popValueStages('$partyId'),
+        { $match: { count: { $gt: 0 } } },
+        // Pops keep the partyId of deleted parties; leave those out.
+        {
+          $lookup: {
+            from: Party.collection.name,
+            localField: '_id',
+            foreignField: '_id',
+            pipeline: [{ $project: { name: 1 } }],
+            as: 'party',
+          },
+        },
+        { $unwind: '$party' },
+        { $sort: { count: -1, _id: 1 } },
+      ]);
+
+      const memberCounts = await User.aggregate<{
+        _id: mongoose.Types.ObjectId;
+        members: number;
+      }>([
+        { $match: { partyId: { $in: ranking.map((entry) => entry._id) } } },
+        { $group: { _id: '$partyId', members: { $sum: 1 } } },
+      ]);
+      const membersByParty = new Map(
+        memberCounts.map((entry) => [entry._id.toString(), entry.members]),
+      );
+
+      return ranking.map((entry, index) => ({
+        id: entry._id.toString(),
+        rank: index + 1,
+        name: entry.party.name,
+        memberCount: membersByParty.get(entry._id.toString()) ?? 0,
+        seasonCount: entry.count,
+      }));
+    },
+  );
+};
+
+/** This season's top parties and the player's own party with its rank. */
+export const fetchPartyLeaderboard = async (
+  limit: number,
+  ownParty: PartyDocument | null,
+): Promise<ResponseSchema['partyLeaderboard']> => {
+  const ranking = await fetchPartyRanking();
+  const strip = ({ id: _id, ...party }: RankedParty & { id: string }) => party;
+
+  let own: RankedParty | null = null;
+  if (ownParty) {
+    const ranked = ranking.find(
+      (entry) => entry.id === ownParty._id.toString(),
+    );
+    own = ranked
+      ? strip(ranked)
+      : {
+          // No pops yet this season: right after the parties that have some.
+          rank: ranking.length + 1,
+          name: ownParty.name,
+          memberCount: await User.countDocuments({ partyId: ownParty._id }),
+          seasonCount: 0,
+        };
+  }
+
+  return { topParties: ranking.slice(0, limit).map(strip), ownParty: own };
 };
 
 /**
