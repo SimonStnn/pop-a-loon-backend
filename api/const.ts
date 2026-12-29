@@ -24,6 +24,9 @@ export type ResponseSchema = {
     email?: string;
     hasRecoveryCode?: boolean;
     count: number;
+    // Days in a row with a pop, in UTC. Only for the user themselves.
+    currentStreak?: number;
+    longestStreak?: number;
     updatedAt: Date;
     createdAt: Date;
   };

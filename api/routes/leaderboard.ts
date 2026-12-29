@@ -2,6 +2,7 @@ import express, { Request, Response } from 'express';
 import { matchedData, query, validationResult } from 'express-validator';
 import User from '../schemas/user';
 import { limitRequests } from '../rate-limit';
+import { loadStreak } from '../streaks';
 import {
   checkDateRange,
   fetchRanking,
@@ -45,6 +46,8 @@ router.get(
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
     }
+
+    user.streak = await loadStreak(user);
 
     return res.json({
       user: formatUser(user, userCount, true),

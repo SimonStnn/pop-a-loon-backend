@@ -26,6 +26,7 @@ import Party, { PartyDocument } from './schemas/party';
 import { HttpError } from './middleware/error_handler';
 import logger from './logger';
 import { containsBadWords } from './profanity';
+import { describeStreak, loadStreak } from './streaks';
 
 // ─── Cache ────────────────────────────────────────────────────────────────
 
@@ -202,9 +203,9 @@ export const hashRecoveryCode = (code: string): string =>
   createHash('sha256').update(normalizeRecoveryCode(code)).digest('hex');
 
 type UserFields = Pick<UserDocument, '_id' | 'username' | 'updatedAt'> &
-  Partial<Pick<UserDocument, 'email' | 'recoveryHash'>>;
+  Partial<Pick<UserDocument, 'email' | 'recoveryHash' | 'streak'>>;
 
-/** Email and recovery code status are only shown to the user themselves. */
+/** Email, recovery code status and streak are only for the user themselves. */
 export const formatUser = (
   user: UserFields,
   count: { count: number },
@@ -216,6 +217,7 @@ export const formatUser = (
     email: self ? user.email : undefined,
     hasRecoveryCode: self ? Boolean(user.recoveryHash) : undefined,
     count: count.count,
+    ...(self && user.streak ? describeStreak(user.streak) : {}),
     updatedAt: user.updatedAt,
     createdAt: user._id.getTimestamp(),
   };
@@ -231,6 +233,7 @@ export const getUserAndCount = async (
     getUserCount(id),
   ]);
   if (!user) throw new HttpError(404, 'User not found');
+  if (self) user.streak = await loadStreak(user);
   return formatUser(user, count, self);
 };
 

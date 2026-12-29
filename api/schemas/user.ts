@@ -3,6 +3,14 @@ import { MongooseDocumentType } from '../const';
 
 export const name = 'users';
 
+/** Days in a row with a pop. Written on the first pop of a day. */
+export type Streak = {
+  current: number;
+  longest: number;
+  // The start (UTC) of the last day with a pop.
+  lastDay: Date;
+};
+
 export type User = {
   username?: string;
   email?: string;
@@ -12,8 +20,19 @@ export type User = {
   partyJoinedAt?: Date;
   // Starts the wait before joining or creating another party.
   partyLeftAt?: Date;
+  // Missing until the first pop, or until worked out from older pops.
+  streak?: Streak;
   updatedAt: Date;
 };
+
+const streakSchema = new mongoose.Schema<Streak>(
+  {
+    current: { type: Number, required: true },
+    longest: { type: Number, required: true },
+    lastDay: { type: Date, required: true },
+  },
+  { _id: false },
+);
 
 const schema = new mongoose.Schema({
   username: {
@@ -36,6 +55,9 @@ const schema = new mongoose.Schema({
   },
   partyLeftAt: {
     type: Date,
+  },
+  streak: {
+    type: streakSchema,
   },
   updatedAt: {
     type: Date,

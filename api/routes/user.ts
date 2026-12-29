@@ -11,6 +11,7 @@ import Count from '../schemas/count';
 import CountHistory from '../schemas/counthistory';
 import SpawnToken from '../schemas/spawn-token';
 import { limitRequests } from '../rate-limit';
+import { describeStreak, recordStreak } from '../streaks';
 import {
   consumeSpawnToken,
   formatUser,
@@ -101,15 +102,19 @@ router.post(
 
     // Throws a 400 when the token can't be redeemed.
     const balloon = await consumeSpawnToken(spawnToken, id);
-    const user = await User.findById(id).select('partyId');
-    await CountHistory.create({
+    const user = await User.findById(id).select('partyId streak');
+    const pop = await CountHistory.create({
       user: id,
       type: balloon,
       // The pop stays with the party it was made in.
       partyId: user?.partyId,
     });
 
-    res.json({ id, count: (await getUserCount(id)).count });
+    const [{ count }, streak] = await Promise.all([
+      getUserCount(id),
+      user && recordStreak(user, pop._id.getTimestamp()),
+    ]);
+    res.json({ id, count, ...(streak ? describeStreak(streak) : {}) });
   },
 );
 
