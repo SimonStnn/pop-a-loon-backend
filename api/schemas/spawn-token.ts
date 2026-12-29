@@ -9,8 +9,8 @@ import { MongooseDocumentType } from '../const';
  * single pending balloon per user.
  */
 export type SpawnToken = {
-  userId: mongoose.Schema.Types.ObjectId;
-  balloon: mongoose.Schema.Types.ObjectId;
+  userId: mongoose.Types.ObjectId;
+  balloon: mongoose.Types.ObjectId;
   balloonName: string;
   nonce: string;
   token: string;
@@ -18,7 +18,7 @@ export type SpawnToken = {
   expiresAt: Date;
 };
 
-export const schema = new mongoose.Schema<SpawnToken>({
+const schema = new mongoose.Schema<SpawnToken>({
   userId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',

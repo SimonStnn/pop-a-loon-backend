@@ -1,29 +1,24 @@
 import express, { Request, Response } from 'express';
-import { fetchHistory, fetchScores, fetchTotalPopped } from '../utils';
 import { matchedData, query, validationResult } from 'express-validator';
+import {
+  checkDateRange,
+  fetchHistory,
+  fetchScores,
+  fetchTotalPopped,
+  validation,
+} from '../utils';
 
 const router = express.Router();
 
 router.get('/', async (req: Request, res: Response) => {
-  res.json({
-    totalPopped: await fetchTotalPopped(),
-  });
+  res.json({ totalPopped: await fetchTotalPopped() });
 });
 
 router.get(
   '/history',
-  query('start-date')
-    .isISO8601()
-    .custom((value, { req }) => {
-      if (!req.query) return false;
-      if (new Date(value) > new Date(req.query['end-date']))
-        throw new Error('Start date must be before end date');
-
-      if (new Date(value) < new Date(2024, 6, 1))
-        throw new Error('Start date must be after 2024-07-01');
-      return true;
-    }),
+  validation.startDate(query('start-date')).exists(),
   query('end-date').optional().isISO8601(),
+  // Only the signed-in user's own history; without it, everyone's.
   query('id').optional().isMongoId(),
   async (req: Request, res: Response) => {
     const errors = validationResult(req);
@@ -35,21 +30,21 @@ router.get(
       'end-date'?: string;
       id?: string;
     };
+    if (data.id && data.id !== req.jwt!.id) {
+      return res
+        .status(400)
+        .json({ error: 'You can only see your own history' });
+    }
     const startDate = new Date(data['start-date']);
-    const endDate = new Date(data['end-date'] ?? new Date());
-    const id = data.id === req.jwt!.id ? data.id : undefined;
+    const endDate = data['end-date'] ? new Date(data['end-date']) : new Date();
+    checkDateRange(startDate, endDate);
 
-    res.json(await fetchHistory(startDate, endDate, id));
+    res.json(await fetchHistory(startDate, endDate, data.id));
   },
 );
 
 router.get('/scores', async (req: Request, res: Response) => {
-  const id = req.jwt!.id;
-  const scores = await fetchScores(id.toString());
-
-  res.json({
-    scores,
-  });
+  res.json({ scores: await fetchScores(req.jwt!.id) });
 });
 
 export default router;

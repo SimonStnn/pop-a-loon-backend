@@ -1,22 +1,10 @@
-import swaggerJsdoc from 'swagger-jsdoc';
+import fs from 'fs';
+import path from 'path';
+import { parse } from 'yaml';
+import { version } from './version';
 
-export const swaggerOptions: swaggerJsdoc.Options = {
-  definition: {
-    openapi: '3.1.0',
-    info: {
-      title: 'Pop-a-loon API',
-      version: process.env.npm_package_version || '0.0.0',
-    },
-    servers: [
-      {
-        url: 'http://localhost:3000',
-        description: 'Development server',
-      },
-      {
-        url: 'https://pop-a-loon.stijnen.be',
-        description: 'Production server',
-      },
-    ],
-  },
-  apis: ['./**/swagger.yaml', './api/**/*.ts'],
-};
+const spec = parse(
+  fs.readFileSync(path.join(process.cwd(), 'swagger.yaml'), 'utf8'),
+);
+
+export const swaggerDocument = { ...spec, info: { ...spec.info, version } };

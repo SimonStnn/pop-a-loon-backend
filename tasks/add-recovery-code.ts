@@ -1,5 +1,4 @@
 import mongoose from 'mongoose';
-import dotenv from 'dotenv';
 import User from '../api/schemas/user';
 import { generateRecoveryCode, hashRecoveryCode } from '../api/utils';
 
@@ -14,7 +13,7 @@ if (!identifier) {
 }
 
 (async () => {
-  dotenv.config();
+  process.loadEnvFile();
 
   if (!process.env.DATABASE_URL) {
     throw new Error('No database URL provided');
@@ -44,7 +43,6 @@ if (!identifier) {
   const code = generateRecoveryCode();
 
   user.recoveryHash = hashRecoveryCode(code);
-  user.recoveryCreatedAt = new Date();
   await user.save();
 
   // This is the only time the plaintext code exists outside this process.

@@ -5,7 +5,6 @@
  * Run: npx ts-node tasks/seed.ts
  */
 import mongoose from 'mongoose';
-import dotenv from 'dotenv';
 import Balloon from '../api/schemas/balloon';
 import User from '../api/schemas/user';
 
@@ -31,7 +30,7 @@ const balloonConfigs = [
 ];
 
 (async () => {
-  dotenv.config();
+  process.loadEnvFile();
   await mongoose.connect(process.env.DATABASE_URL!);
 
   for (const config of balloonConfigs) {
@@ -44,7 +43,7 @@ const balloonConfigs = [
           ...(config.season ? { season: config.season } : {}),
         },
       },
-      { new: true, upsert: true },
+      { returnDocument: 'after', upsert: true },
     );
     console.log(
       `Balloon ${balloon.name} → value=${balloon.value} spawn_chance=${balloon.spawn_chance}${balloon.season ? ' season=' + JSON.stringify(balloon.season) : ''}`,
@@ -55,7 +54,7 @@ const balloonConfigs = [
   const user = await User.findOneAndUpdate(
     { username: 'dev' },
     { $set: { username: 'dev' } },
-    { new: true, upsert: true },
+    { returnDocument: 'after', upsert: true },
   );
   console.log(`User ${user.username} → id=${user._id}`);
 

@@ -1,4 +1,3 @@
-import dotenv from 'dotenv';
 import { generateToken } from '../api/utils';
 import jwt from 'jsonwebtoken';
 
@@ -8,7 +7,7 @@ const id = process.argv[2];
 console.log(`Regenerating token for: "${id}"`);
 
 (async () => {
-  dotenv.config();
+  process.loadEnvFile();
   const new_token = generateToken(id);
 
   const verifying = jwt.verify(new_token, process.env.JWT_SECRET!) as {

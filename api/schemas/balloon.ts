@@ -16,7 +16,7 @@ export type Balloon = {
   season?: Season;
 };
 
-export const schema = new mongoose.Schema<Balloon>({
+const schema = new mongoose.Schema<Balloon>({
   name: {
     type: String,
     required: true,

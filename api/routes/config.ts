@@ -6,8 +6,8 @@ const router = express.Router();
 router.get('/', async (req: Request, res: Response) => {
   res.json({
     badge: {
-      color: '#26282b',
-      backgroundColor: '#7aa5eb',
+      color: '#ffffff',
+      backgroundColor: '#1e285a',
     },
     spawnInterval: getSpawnInterval(),
   });

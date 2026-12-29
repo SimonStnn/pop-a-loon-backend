@@ -12,10 +12,9 @@
  * Run: npx ts-node tasks/migrations/spawn-token-schedule.ts
  */
 import mongoose from 'mongoose';
-import dotenv from 'dotenv';
 
 (async () => {
-  dotenv.config();
+  process.loadEnvFile();
   await mongoose.connect(process.env.DATABASE_URL!);
 
   const collection = mongoose.connection.collection('spawntokens');
