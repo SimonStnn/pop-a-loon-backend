@@ -12,7 +12,7 @@ info:
 servers:
   - url: http://localhost:3000
     description: Development server
-  - url: https://pop-a-loon.stijnen.be
+  - url: https://api.pop-a-loon.com
     description: Production server
 
 security:
