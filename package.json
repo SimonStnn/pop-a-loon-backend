@@ -1,6 +1,6 @@
 {
   "name": "pop-a-loon-backend",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "Backend RESTfull API for Pop-a-loon",
   "scripts": {
     "dev": "nodemon api/index.ts",
